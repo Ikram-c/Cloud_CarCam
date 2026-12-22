@@ -10,30 +10,46 @@ Gate toggles neutralise thresholds via ``dataclasses.replace`` (a
 disabled gate can never fire) and AND with the YAML: the browser can
 disable what config enables, never the reverse. One job runs at a
 time; concurrent launches receive 409.
+
+The API takes server-side filesystem paths, which suits a panel on your
+own machine and nothing else. ``demo_only`` is the mode for a public
+URL: runs are limited to the bundled fixtures, every client-supplied
+path is refused, and failures are logged rather than shown.
 """
 
 import csv
 import logging
 import math
 import threading
+import uuid
 from dataclasses import replace
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Literal, Optional, Sequence
 
 import yaml
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
 from ..config import Settings
 from ..models import ProgressEvent, VideoSummary
 from ..pipeline import ExtractionPipeline
+from .hardening import create_hardened_app, loopback_only, render_page
 
 logger = logging.getLogger(__name__)
 
-INDEX_PATH = Path(__file__).parent / "index.html"
+GateKey = Literal[
+    "blur", "exposure", "duplicate", "illumination", "weiss", "coverage",
+]
 
-GATE_KEYS = ("blur", "exposure", "duplicate", "illumination", "weiss", "coverage")
+# The bundled fixtures (scripts/make_test_data.py) and where their
+# results go. Fixed, so repeated demo runs overwrite one directory.
+DEMO_VIDEOS = "test_data/videos"
+DEMO_GPX = "test_data/track.gpx"
+DEMO_OUTPUT = "extracted_frames"
+
+MAX_PATH_CHARS = 1024
+MAX_NAME_CHARS = 255
 
 # Neutral thresholds: values at which a gate can never fire.
 NEUTRAL_BLUR_THRESHOLD = 0.0
@@ -49,13 +65,36 @@ TIMELINE_STEP_SECONDS = 0.25
 class ExtractRequest(BaseModel):
     """One extraction launch request from the browser."""
 
-    videos: Optional[str] = None
-    output: Optional[str] = None
-    gpx_source: Optional[str] = None      # config | local | mock | none
-    gpx_path: Optional[str] = None
-    network: Optional[str] = None
-    sampling: Optional[str] = None        # e.g. "seconds_1", "frames_30"
-    gates: Dict[str, bool] = {}
+    model_config = ConfigDict(extra="forbid")
+
+    demo: bool = False                    # run the bundled fixtures
+    videos: Optional[str] = Field(None, max_length=MAX_PATH_CHARS)
+    output: Optional[str] = Field(None, max_length=MAX_PATH_CHARS)
+    gpx_source: Optional[Literal["config", "local", "mock", "none"]] = None
+    gpx_path: Optional[str] = Field(None, max_length=MAX_PATH_CHARS)
+    network: Optional[str] = Field(None, max_length=MAX_NAME_CHARS)
+    sampling: Optional[str] = Field(None, max_length=32)  # "seconds_1", "frames_30"
+    gates: Dict[GateKey, bool] = {}
+
+    @property
+    def names_paths(self) -> bool:
+        """Whether the client chose any input or output location."""
+        return any((self.videos, self.output, self.gpx_source, self.gpx_path))
+
+
+def _as_demo(req: ExtractRequest) -> ExtractRequest:
+    """Point a run at the bundled fixtures.
+
+    Args:
+        req (ExtractRequest): The browser request.
+
+    Returns:
+        ExtractRequest: A copy using the demo paths.
+    """
+    return req.model_copy(update={
+        "videos": DEMO_VIDEOS, "output": DEMO_OUTPUT,
+        "gpx_source": "local", "gpx_path": DEMO_GPX,
+    })
 
 
 def _apply_request(settings: Settings, req: ExtractRequest) -> Settings:
@@ -156,9 +195,11 @@ def _parse_sampling(settings: Settings, choice: str):
         )
     if mode == "seconds":
         try:
-            return replace(
-                settings.sampling, mode="seconds", every_n_seconds=float(value),
-            )
+            seconds = float(value)
+            if math.isfinite(seconds):
+                return replace(
+                    settings.sampling, mode="seconds", every_n_seconds=seconds,
+                )
         except ValueError as e:
             raise ValueError(f"bad sampling choice '{choice}'") from e
     raise ValueError(f"bad sampling choice '{choice}'")
@@ -283,12 +324,34 @@ class JobState:
             }
 
 
-def _run_job(settings: Settings, job: JobState):
+def _public_error(detail: object, demo_only: bool) -> str:
+    """Choose what a visitor sees when something fails.
+
+    Error text can carry server paths and internals. That helps someone
+    running the panel for themselves; on a public URL the visitor gets a
+    reference to the log entry instead.
+
+    Args:
+        detail (object): The underlying error.
+        demo_only (bool): Whether the panel is hosted publicly.
+
+    Returns:
+        str: The message to show.
+    """
+    if not demo_only:
+        return str(detail)
+    reference = uuid.uuid4().hex[:8]
+    logger.error("Error reference %s: %s", reference, detail)
+    return f"something went wrong on the server (reference {reference})"
+
+
+def _run_job(settings: Settings, job: JobState, demo_only: bool = False):
     """Worker-thread body: run the pipeline and settle the job state.
 
     Args:
         settings (Settings): Fully applied settings.
         job (JobState): Shared state to update.
+        demo_only (bool): Keep error details out of the job state.
     """
     try:
         summaries = ExtractionPipeline(settings).run(progress=job.update)
@@ -299,7 +362,7 @@ def _run_job(settings: Settings, job: JobState):
         job.finish(summaries, zones, settings.coverage.network)
     except Exception as e:  # noqa: BLE001 - thread boundary
         logger.exception("Pipeline run failed")
-        job.fail(str(e))
+        job.fail(_public_error(e, demo_only))
 
 
 def _build_timeline(settings: Settings, video: Optional[str]) -> Optional[dict]:
@@ -438,17 +501,26 @@ def _video_stats(output_root: Path, stem: str, settings: Settings):
     return fps, duration
 
 
-def create_app(config_path: Path) -> FastAPI:
+def create_app(
+    config_path: Path,
+    demo_only: bool = False,
+    allowed_hosts: Optional[Sequence[str]] = None,
+) -> FastAPI:
     """Build the FastAPI app around one config file and one job slot.
 
     Args:
         config_path (Path): Path to config.yaml; loaded lazily so a
             missing file surfaces as a 400 on launch, not at startup.
+        demo_only (bool): Limit runs to the bundled fixtures and refuse
+            client-supplied paths. Use it for any public URL.
+        allowed_hosts (Optional[Sequence[str]]): Host header values to
+            accept; None accepts any.
 
     Returns:
         FastAPI: The configured application.
     """
-    app = FastAPI(title="Cloud Optimised DashCam")
+    app = create_hardened_app("Cloud Optimised DashCam", allowed_hosts)
+    page = render_page("index.html")
     job = JobState()
     cache: dict = {"settings": None}
 
@@ -459,7 +531,7 @@ def create_app(config_path: Path) -> FastAPI:
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> str:
-        return INDEX_PATH.read_text(encoding="utf-8")
+        return page
 
     @app.get("/api/status")
     def status() -> dict:
@@ -471,15 +543,24 @@ def create_app(config_path: Path) -> FastAPI:
         return {
             "networks": sorted(settings.coverage.networks),
             "default": settings.coverage.network,
+            "demo_only": demo_only,
         }
 
     @app.post("/api/extract")
     def extract(req: ExtractRequest) -> dict:
+        if demo_only and req.names_paths:
+            raise HTTPException(
+                status_code=403,
+                detail="this hosted demo only runs its bundled footage",
+            )
         try:
             settings = load_settings()
         except (FileNotFoundError, KeyError, ValueError) as e:
-            job.fail(f"config: {e}")
-            raise HTTPException(status_code=400, detail=str(e))
+            message = _public_error(f"config: {e}", demo_only)
+            job.fail(message)
+            raise HTTPException(status_code=400, detail=message)
+        if demo_only or req.demo:
+            req = _as_demo(req)
         try:
             applied = _apply_request(settings, req)
         except ValueError as e:
@@ -488,16 +569,20 @@ def create_app(config_path: Path) -> FastAPI:
             raise HTTPException(status_code=409, detail="a job is already running")
         cache["last_output"] = applied.runtime.output_directory
         threading.Thread(
-            target=_run_job, args=(applied, job), daemon=True,
+            target=_run_job, args=(applied, job, demo_only), daemon=True,
         ).start()
         return {"started": True, "network": applied.coverage.network}
 
     @app.get("/api/timeline")
-    def timeline(video: Optional[str] = None) -> dict:
+    def timeline(
+        video: Optional[str] = Query(None, max_length=MAX_NAME_CHARS),
+    ) -> dict:
         try:
             settings = load_settings()
         except (FileNotFoundError, KeyError, ValueError) as e:
-            raise HTTPException(status_code=400, detail=str(e))
+            raise HTTPException(
+                status_code=400, detail=_public_error(e, demo_only),
+            )
         if cache.get("last_output"):
             settings = replace(settings, runtime=replace(
                 settings.runtime, output_directory=cache["last_output"],
@@ -528,6 +613,9 @@ def main():
                         help="Override ui.host (e.g. 0.0.0.0 for containers)")
     parser.add_argument("--port", type=int, default=None,
                         help="Override ui.port (e.g. $PORT on Cloud Run)")
+    parser.add_argument("--demo-only", action="store_true",
+                        help="Only run the bundled demo and refuse paths from "
+                             "the browser; use for any public URL")
     args = parser.parse_args()
     host, port = "127.0.0.1", 8321
     try:
@@ -539,7 +627,16 @@ def main():
         host = args.host
     if args.port is not None:
         port = args.port
-    uvicorn.run(create_app(args.config), host=host, port=port)
+    allowed_hosts = loopback_only(host)
+    if allowed_hosts is None and not args.demo_only:
+        logger.warning(
+            "Listening on %s without --demo-only: anyone who can reach this "
+            "port can read and write files as this user", host,
+        )
+    uvicorn.run(
+        create_app(args.config, args.demo_only, allowed_hosts),
+        host=host, port=port, server_header=False,
+    )
 
 
 if __name__ == "__main__":

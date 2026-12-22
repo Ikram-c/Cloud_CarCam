@@ -13,5 +13,15 @@ vertex_run_out/
 input/
 forecast_cache.json
 
+# credentials (gcloud skips what git ignores when it uploads the repo)
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*credentials*.json
+*service-account*.json
+*service_account*.json
+
 # OS
 .DS_Store

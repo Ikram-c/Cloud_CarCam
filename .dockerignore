@@ -1,0 +1,11 @@
+# Send only what the images copy, so nothing private ends up in a layer.
+*
+!pyproject.toml
+!uv.lock
+!requirements.txt
+!config.yaml
+!scripts
+!src
+**/__pycache__
+**/*.egg-info
+**/.DS_Store

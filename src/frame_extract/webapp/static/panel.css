@@ -1,0 +1,64 @@
+fieldset { min-inline-size: 0; margin: 0 0 var(--gap); padding: 0; border: 0; }
+legend { padding: 0; }
+
+/* On/off settings: native checkboxes drawn as switches. */
+.gates { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 8px; margin-block-start: 12px; }
+.switch {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  min-block-size: 48px; padding: 6px 12px; cursor: pointer;
+  background: var(--bg); border: 1px solid var(--edge); border-radius: 10px;
+}
+.switch input {
+  appearance: none; flex: none; margin: 0; padding: 2px;
+  inline-size: 52px; block-size: 32px; border-radius: 999px; cursor: pointer;
+  background: transparent; border: 1px solid var(--control-edge);
+}
+.switch input::before {
+  content: ""; display: block; inline-size: 26px; block-size: 26px;
+  border-radius: 50%; background: var(--control-edge); transition: transform .15s ease;
+}
+.switch input:checked { background: var(--accent); border-color: var(--accent); }
+.switch input:checked::before { background: var(--on-accent); transform: translateX(20px); }
+@media (forced-colors: active) {
+  .switch input { appearance: auto; inline-size: 24px; block-size: 24px; }
+  .switch input::before { content: none; }
+}
+
+progress {
+  display: block; inline-size: 100%; block-size: 12px; margin-block: 8px;
+  appearance: none; overflow: hidden; accent-color: var(--accent);
+  background: var(--bg); border: 1px solid var(--control-edge); border-radius: 6px;
+}
+progress::-webkit-progress-bar { background: var(--bg); }
+progress::-webkit-progress-value { background: var(--accent); }
+progress::-moz-progress-bar { background: var(--accent); }
+
+.table-scroll { overflow-x: auto; overscroll-behavior-x: contain; margin-block-end: var(--gap); }
+table { inline-size: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { block-size: 44px; padding: 6px 12px 6px 0; text-align: start; border-block-end: 1px solid var(--edge); }
+thead th { color: var(--dim); font-weight: 500; }
+/* Long file names wrap, so the counts stay in view on a phone. */
+tbody th { min-inline-size: 8.5rem; font-weight: 400; overflow-wrap: anywhere; }
+
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin: var(--gap) 0; padding: 0; list-style: none; }
+.chips:empty { display: none; }
+.chip { padding: 4px 14px; color: var(--green); border: 1px solid currentcolor; border-radius: 999px; }
+
+input[type=file] { max-inline-size: 100%; min-block-size: 44px; font: inherit; color: inherit; }
+input[type=file]::file-selector-button {
+  min-block-size: 44px; margin-inline-end: 12px; padding: 8px 18px;
+  font: inherit; font-weight: 600; cursor: pointer;
+  color: var(--accent); background: transparent;
+  border: 1px solid var(--control-edge); border-radius: 10px;
+}
+.player { position: relative; margin-block: var(--gap); overflow: hidden; background: #000; border-radius: 10px; }
+.player video { display: block; inline-size: 100%; }
+.player canvas { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; pointer-events: none; opacity: .75; }
+.opacity { display: flex; align-items: center; gap: 12px; min-block-size: 44px; }
+.opacity input { min-block-size: 44px; accent-color: var(--accent); }
+
+@media print {
+  :root { --bg: #fff; --panel: #fff; --edge: #999; --text: #000; --dim: #333; --green: #000; }
+  button, .skip, .player, #overlay-controls { display: none !important; }
+  .card { border: 0; padding: 0; }
+}

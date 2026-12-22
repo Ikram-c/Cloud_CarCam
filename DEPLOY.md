@@ -11,8 +11,9 @@ Two deployment paths live in this repo:
 
 The panel (welcome → demo → configure → processing → results) is
 containerised by `Dockerfile.web` with demo fixtures pre-generated, so the
-**Run Local Demo** button works entirely in-container — no data, no
-telemetry setup, no credentials in the container.
+**Run Demo** button works entirely in-container — no data, no telemetry
+setup, no credentials in the container. The image runs the panel with
+`--demo-only`: visitors can run the bundled footage and nothing else.
 
 One-time setup (pick your project/region once):
 
@@ -22,6 +23,8 @@ gcloud services enable run.googleapis.com cloudbuild.googleapis.com \
     artifactregistry.googleapis.com
 gcloud artifacts repositories create dashcam \
     --repository-format=docker --location=us-central1
+gcloud iam service-accounts create dashcam-demo \
+    --display-name "Dashcam demo (no permissions)"
 ```
 
 Build and deploy (repeat for each new version):
@@ -35,12 +38,16 @@ gcloud run deploy dashcam-demo \
     --memory 1Gi --cpu 1 \
     --no-cpu-throttling \
     --max-instances 1 \
+    --timeout 60 \
+    --startup-probe httpGet.path=/api/health \
+    --service-account dashcam-demo@YOUR_PROJECT_ID.iam.gserviceaccount.com \
     --allow-unauthenticated
 ```
 
 The command prints the service URL (`https://dashcam-demo-….run.app`) —
-open it, click **Run Local Demo**, and the full pipeline (gates,
-illumination, coverage chunking, footage review overlay) runs live.
+open it, click **Run Demo**, and the pipeline runs live. Coverage chunking
+follows `coverage.enabled` in `config.yaml`; while that is `false`, the
+results and the review overlay show no upload windows.
 
 Why those flags:
 
@@ -50,16 +57,41 @@ Why those flags:
 - `--max-instances 1` — job state lives in the instance's memory; a second
   instance would answer polls with no knowledge of the running job.
 - `--memory 1Gi` — headroom for OpenCV + pandas on the demo fixtures.
+- `--service-account` — an account with no roles. Without this flag Cloud
+  Run uses the project's default compute account, which often has Editor
+  rights over the whole project.
+- `--startup-probe` — a new version gets traffic only once it answers.
+- `--timeout 60` — every request is short; nothing should hold one open.
 - Scale-to-zero is the default, so an idle demo costs ~nothing; the first
   request after idle cold-starts in a few seconds.
 
-Demo-hardening notes:
+What protects the public URL:
 
-- The API accepts server-side filesystem paths (by design, for local use).
-  On a public URL those paths refer to the container's own ephemeral
-  filesystem, so exposure is contained — but for anything beyond short
-  demos, drop `--allow-unauthenticated` and open it with
-  `gcloud run services proxy dashcam-demo --region us-central1` instead.
+- `--demo-only` refuses every path a visitor sends, and replaces error
+  details with a reference you can search for in the logs. Never expose
+  the panel publicly without it: the normal API reads and writes any path
+  the server account can.
+- The container runs as an unprivileged user that can write only to the
+  results directory, and the service account above cannot touch GCP.
+- Both web apps send a strict Content-Security-Policy and the other
+  standard security headers, refuse requests made by other sites, and cap
+  request size. HTTPS is Cloud Run's; the app adds HSTS when it sees it.
+- Dependencies install from `uv.lock` with hash checks. Before a release,
+  check them for known vulnerabilities (needs `uv`):
+
+  ```bash
+  uv export --frozen --all-extras --no-emit-project -o /tmp/locked.txt
+  uvx pip-audit -r /tmp/locked.txt --disable-pip
+  ```
+
+Limits to know about:
+
+- There is no login. To restrict who can open it, drop
+  `--allow-unauthenticated` and use
+  `gcloud run services proxy dashcam-demo --region us-central1`.
+- All visitors share one job slot: they see each other's demo progress and
+  results, and one visitor can keep the demo busy. `--max-instances 1`
+  caps what that can cost.
 - The container filesystem is ephemeral: results vanish on scale-to-zero.
   Fine for demos; not a data store.
 
@@ -67,6 +99,8 @@ Tear down / pause:
 
 ```bash
 gcloud run services delete dashcam-demo --region us-central1   # remove
+gcloud iam service-accounts delete \
+    dashcam-demo@YOUR_PROJECT_ID.iam.gserviceaccount.com
 # (or just leave it — scaled to zero it accrues no compute charges)
 ```
 
@@ -128,7 +162,11 @@ screen with a Local/Cloud toggle:
   smoke run). Uses Application Default Credentials and the same
   tar-and-stage pattern GCP_Cloud_Send uses; jobs submitted here appear in
   GCP_Cloud_Send's job monitor too. Requires the cloud extra:
-  `pip install -e ".[cloud]"`.
+  `pip install -e ".[cloud]"`. Files that look like credentials (`.env`,
+  `*.pem`, `*credentials*.json`, …) are left out of the uploaded source.
+
+The launcher submits jobs with your own Google credentials and has no
+login, so keep it on `127.0.0.1`.
 
 Note: Google's prebuilt Vertex training images currently top out at
 Python 3.10, below this repo's ≥ 3.11 floor — so the container image field

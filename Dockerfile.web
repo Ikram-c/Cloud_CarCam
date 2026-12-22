@@ -4,28 +4,41 @@
 #   gcloud builds submit --config cloudbuild.web.yaml
 #   gcloud run deploy dashcam-demo --image <that image> ...   (see DEPLOY.md)
 #
-# The "Run Local Demo" flow works entirely in-container: synthetic
-# fixtures are pre-generated at build time, telemetry uses the bundled
-# GPX track, and the forecast degrades gracefully offline.
+# The "Run Demo" flow works entirely in-container: synthetic fixtures are
+# pre-generated at build time, telemetry uses the bundled GPX track, and
+# the forecast degrades gracefully offline.
 FROM python:3.11-slim
 
 # libgl1/libglib2.0-0: opencv-python (pyproject dep) links libGL.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         libgl1 libglib2.0-0 \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir uv==0.11.32 \
+    && useradd --system --create-home app
 
 WORKDIR /app
-COPY . /app
+ENV PYTHONUNBUFFERED=1 PATH="/app/.venv/bin:$PATH"
 
-RUN pip install --no-cache-dir -e ".[ui,coverage]"
+# Exact, hash-checked versions from uv.lock, so a rebuild cannot pick up
+# a dependency nobody has tested. Refresh with `uv lock --upgrade`.
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-cache --no-install-project --extra ui --extra coverage
 
-# Pre-generate the demo fixtures the panel's "Run Local Demo" button
-# expects at ./test_data (videos + GPX track).
+COPY config.yaml ./
+COPY scripts scripts
+COPY src src
+RUN uv sync --frozen --no-cache --extra ui --extra coverage
+
+# Pre-generate the demo fixtures the panel's demo button expects at
+# ./test_data (videos + GPX track). Only the output directory is writable
+# by the account the server runs as.
 RUN python scripts/make_test_data.py \
-    && ls test_data/videos/*.mp4 >/dev/null  # fail the build if encoding failed
+    && ls test_data/videos/*.mp4 >/dev/null \
+    && install -d -o app extracted_frames
 
-ENV PYTHONUNBUFFERED=1
+USER app
 EXPOSE 8080
 
 # Cloud Run injects PORT; bind all interfaces inside the container.
-CMD ["sh", "-c", "frame-extract-ui --config config.yaml --host 0.0.0.0 --port ${PORT:-8080}"]
+# --demo-only: visitors can run the bundled footage and nothing else.
+CMD ["sh", "-c", "exec frame-extract-ui --config config.yaml --demo-only --host 0.0.0.0 --port ${PORT:-8080}"]

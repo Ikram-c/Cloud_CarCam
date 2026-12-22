@@ -288,7 +288,7 @@ flowchart TB
 <a name="web-control-panel"></a>
 ## Web control panel
 
-`webapp/` — optional FastAPI app serving a dark five-screen flow (welcome → demo → configure → processing → complete).
+`webapp/` — optional FastAPI app serving a five-screen flow (welcome → configure → processing → complete → review) that follows the system's light or dark setting.
 
 ```mermaid
 sequenceDiagram
@@ -300,7 +300,7 @@ sequenceDiagram
     B->>S: POST /api/extract (paths, gates, network)
     S->>J: try_start (single-job guard, 409 if busy)
     S->>P: spawn daemon thread
-    loop every 400 ms
+    loop every 500 ms
         B->>S: GET /api/status
         S->>J: snapshot (atomic)
     end
@@ -310,7 +310,8 @@ sequenceDiagram
 ```
 
 - Gate toggles neutralise thresholds via `dataclasses.replace` (a disabled gate can never fire) and AND with the YAML — the browser can disable what config enables, never the reverse.
-- Binds to `ui.host` (default `127.0.0.1`); keep it loopback unless you intend network exposure, since the API accepts filesystem paths.
+- Binds to `ui.host` (default `127.0.0.1`). The API accepts filesystem paths and has no login, so for any other address add `--demo-only`, which runs the bundled footage and refuses every path the browser sends. The Cloud Run image does this; see [DEPLOY.md](DEPLOY.md).
+- `webapp/hardening.py` gives the panel and the launcher their security headers, cross-site and Host checks, request size cap, and asset caching. The Content-Security-Policy blocks inline code, so scripts and styles belong in `webapp/static/`.
 
 [back to top](#top)
 
@@ -352,7 +353,7 @@ python -m venv .venv && source .venv/bin/activate
 pip install -e ".[metadata,ui,coverage,dev]"
 ```
 
-- Extras: `metadata` (container timestamps/GPS), `ui` (web panel), `coverage` (GPX + chunking — effectively required, the pipeline imports it at module load), `gcs` (real Google Cloud Storage client), `dev` (pytest + httpx).
+- Extras: `metadata` (container timestamps/GPS), `ui` (web panel), `coverage` (GPX + chunking — effectively required, the pipeline imports it at module load), `gcs` (real Google Cloud Storage client), `dev` (pytest + httpx2).
 - Verify the install: `pytest -x` (generates `test_data/` fixtures on first run, fully offline).
 
 [back to top](#top)
@@ -446,7 +447,7 @@ python scripts/calibrate_sky_model.py --manifest calib_out/frame_manifest.csv --
 pytest -x
 ```
 
-- Eight modules, fully offline: config/gates/extractor/pipeline, illumination + solar geometry, exposure gating over frame sequences, tone normalisation, Weiss recovery, probes (DNN mocked), coverage (geometry, graph, provider with mock GCS), webapp (pipeline patched).
+- Nine modules, fully offline: config/gates/extractor/pipeline, illumination + solar geometry, exposure gating over frame sequences, tone normalisation, Weiss recovery, probes (DNN mocked), coverage (geometry, graph, provider with mock GCS), webapp (pipeline patched), web hardening (headers, request checks, demo-only mode, launcher validation).
 - Session-scoped fixture auto-generates `test_data/` on first run.
 
 [back to top](#top)

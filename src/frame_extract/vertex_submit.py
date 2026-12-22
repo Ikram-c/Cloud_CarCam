@@ -13,8 +13,10 @@ Credentials come from Application Default Credentials
 Requires the ``cloud`` extra: ``pip install -e ".[cloud]"``.
 """
 
+import fnmatch
 import logging
 import os
+import shlex
 import tarfile
 import tempfile
 from dataclasses import dataclass
@@ -29,8 +31,13 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 EXCLUDE_NAMES = {
     ".git", ".venv", "__pycache__", ".pytest_cache", ".DS_Store",
     "test_data", "extracted_frames", "mock_dashcam_out", "vertex_run_out",
-    "input", "forecast_cache.json",
+    "input", "videos", "forecast_cache.json",
 }
+# Nor anything that looks like a credential, wherever it sits.
+EXCLUDE_PATTERNS = (
+    ".env", ".env.*", "*.pem", "*.key", "*.p12", "*credentials*.json",
+    "*service-account*.json", "*service_account*.json",
+)
 
 SOURCE_BLOB = "vertex-jobs/{job}/source/source.tar.gz"
 REQUIREMENTS_BLOB = "vertex-jobs/{job}/source/requirements.txt"
@@ -72,19 +79,21 @@ def _require_sdk():
 
 
 def _package_repo(archive_path: Path) -> None:
-    """Tar the repo root, excluding VCS/venv/output clutter.
+    """Tar the repo root, excluding VCS/venv/output clutter and secrets.
 
     Args:
         archive_path (Path): Destination .tar.gz path.
     """
+    def excluded(name: str) -> bool:
+        return name in EXCLUDE_NAMES or any(
+            fnmatch.fnmatch(name.lower(), p) for p in EXCLUDE_PATTERNS
+        )
+
     def keep(info: tarfile.TarInfo) -> Optional[tarfile.TarInfo]:
-        parts = Path(info.name).parts
-        return None if any(p in EXCLUDE_NAMES for p in parts) else info
+        return None if any(map(excluded, Path(info.name).parts)) else info
 
     with tarfile.open(archive_path, "w:gz") as tar:
         for entry in sorted(REPO_ROOT.iterdir()):
-            if entry.name in EXCLUDE_NAMES:
-                continue
             tar.add(entry, arcname=entry.name, filter=keep)
 
 
@@ -127,7 +136,7 @@ def submit(req: CloudJobRequest) -> dict:
     code_uri = f"gs://{req.staging_bucket}/{source_blob}"
     command = (
         "mkdir -p /workspace && "
-        f"gsutil cp {code_uri} /tmp/source.tar.gz && "
+        f"gsutil cp {shlex.quote(code_uri)} /tmp/source.tar.gz && "
         "tar -xzf /tmp/source.tar.gz -C /workspace && cd /workspace && "
         "pip install -r requirements.txt && "
         "bash scripts/vertex_entrypoint.sh"
