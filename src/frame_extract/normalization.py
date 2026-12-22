@@ -27,14 +27,14 @@ def require_csbdeep():
         Callable: ``csbdeep.utils.normalize_mi_ma``.
 
     Raises:
-        ImportError: If the ``normalize`` extra is not installed.
+        ImportError: If csbdeep is not installed.
     """
     try:
         from csbdeep.utils import normalize_mi_ma
     except ImportError as e:
         raise ImportError(
-            "illumination.normalize_output needs csbdeep: "
-            "pip install -e '.[normalize]'"
+            "illumination.normalize_output needs csbdeep: install it with "
+            "'pip install csbdeep', or set normalize_output to false"
         ) from e
     return normalize_mi_ma
 

@@ -58,7 +58,7 @@ illumination:
   max_gain_step_stops: 0.75     # band movement per sampled frame; keep below the tolerance
   confidence_base: 0.4
   confidence_per_probe: 0.3
-  normalize_output: false       # true needs csbdeep: pip install -e ".[normalize]"
+  normalize_output: true        # histogram-based tones on saved frames; gates judge the raw frame
   normalize_clip_percent: 3.0   # pixels clipped, split between the tails by the histogram
   normalize_min_span: 48.0      # grey levels; caps contrast stretch at 255/48 = 5.3x
 

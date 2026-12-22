@@ -46,7 +46,7 @@ def _extractor(config, tmp_path) -> FrameExtractor:
     return FrameExtractor(replace(
         base,
         input=replace(base.input, metadata_source="filename"),
-        illumination=replace(config, normalize_output=True),
+        illumination=config,
     ))
 
 
@@ -76,10 +76,6 @@ class TestToneLimits:
 
 
 class TestNormalizeByHistogram:
-    @pytest.fixture(autouse=True)
-    def _csbdeep(self):
-        pytest.importorskip("csbdeep")
-
     def test_dark_frame_brightened(self, config):
         frame = _bgr(_with_outliers(5, 80, 255))
         out = normalize_by_histogram(frame, config)
@@ -149,7 +145,7 @@ class TestNormalizeByHistogram:
         )
 
 
-class TestOptionalDependency:
+class TestMissingDependency:
     def test_missing_csbdeep_fails_at_construction(self, config):
         """Not on the first accepted frame, halfway into a run."""
         real_import = builtins.__import__
@@ -160,6 +156,6 @@ class TestOptionalDependency:
             return real_import(name, *args, **kwargs)
 
         with patch.object(builtins, "__import__", side_effect=blocked):
-            IlluminationEstimator(config)
-            with pytest.raises(ImportError, match="normalize"):
+            IlluminationEstimator(replace(config, normalize_output=False))
+            with pytest.raises(ImportError, match="csbdeep"):
                 IlluminationEstimator(replace(config, normalize_output=True))

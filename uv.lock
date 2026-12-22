@@ -245,6 +245,7 @@ name = "cloud-dashcam-poc"
 version = "0.5.0"
 source = { editable = "." }
 dependencies = [
+    { name = "csbdeep" },
     { name = "fastapi" },
     { name = "httpx2" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
@@ -275,9 +276,6 @@ gcs = [
 metadata = [
     { name = "pymediainfo" },
 ]
-normalize = [
-    { name = "csbdeep" },
-]
 ui = [
     { name = "fastapi" },
     { name = "uvicorn" },
@@ -285,7 +283,7 @@ ui = [
 
 [package.metadata]
 requires-dist = [
-    { name = "csbdeep", marker = "extra == 'normalize'", specifier = ">=0.8" },
+    { name = "csbdeep", specifier = ">=0.8" },
     { name = "fastapi", specifier = ">=0.139.2" },
     { name = "fastapi", marker = "extra == 'ui'", specifier = ">=0.110" },
     { name = "google-cloud-aiplatform", marker = "extra == 'cloud'", specifier = ">=1.43" },
@@ -305,7 +303,7 @@ requires-dist = [
     { name = "requests", specifier = ">=2.31" },
     { name = "uvicorn", marker = "extra == 'ui'", specifier = ">=0.29" },
 ]
-provides-extras = ["metadata", "ui", "coverage", "normalize", "gcs", "cloud", "dev"]
+provides-extras = ["metadata", "ui", "coverage", "gcs", "cloud", "dev"]
 
 [[package]]
 name = "colorama"

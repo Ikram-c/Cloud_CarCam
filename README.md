@@ -197,7 +197,7 @@ flowchart TB
     VP --> FUSE
     FUSE -- "≤ max_gain_step_stops per frame,<br/>usable frames only" --> BASE[baseline]
     BASE --> BAND["exposure_band for the next frame<br/>± tolerance stops · ln 2"]
-    HIST --> NORM[optional tone normalisation<br/>of accepted frames]
+    HIST --> NORM[tone normalisation<br/>of accepted frames]
 ```
 
 - The state `g` (log gain) tracks the offset between observed and physically expected brightness; probe deltas propagate it frame-to-frame (low noise), the full-frame observation pulls it toward absolute (weight `fusion_gain`).
@@ -225,7 +225,7 @@ Each frame is judged against `expected + baseline ± exposure_tolerance_stops`, 
 
 ### Tone normalisation
 
-`normalization.py` — optional (`normalize_output: true`, needs the `normalize` extra). It changes only the saved image and runs after the gates, which always judge the raw frame.
+`normalization.py` — on by default; set `normalize_output: false` to save frames as recorded. It changes only the saved image and runs after the gates, which always judge the raw frame. Videos with no resolvable timestamp, and frames with no GNSS fix, have no illumination state and are saved as recorded; the manifest's `normalized` column says which is which.
 
 - Uses csbdeep's percentile normalisation [[8]](#references), with the percentiles chosen from each frame's luminance histogram. The median places the bulk of the scene, and `normalize_clip_percent` is spent mostly on the opposite tail: headlights in a dark frame, deep shadows in a bright or hazy one.
 - `normalize_min_span` caps the stretch, so a dim or foggy frame is not amplified into noise.
@@ -349,10 +349,10 @@ CLI carries only overrides: `--videos`, `--output`, `--gpx`, `--config`.
 ```bash
 git clone <repo-url> && cd frame-extract
 python -m venv .venv && source .venv/bin/activate
-pip install -e ".[metadata,ui,coverage,normalize,dev]"
+pip install -e ".[metadata,ui,coverage,dev]"
 ```
 
-- Extras: `metadata` (container timestamps/GPS), `ui` (web panel), `coverage` (GPX + chunking — effectively required, the pipeline imports it at module load), `normalize` (csbdeep, for `illumination.normalize_output`; brings scipy and matplotlib, not TensorFlow), `gcs` (real Google Cloud Storage client), `dev` (pytest + httpx).
+- Extras: `metadata` (container timestamps/GPS), `ui` (web panel), `coverage` (GPX + chunking — effectively required, the pipeline imports it at module load), `gcs` (real Google Cloud Storage client), `dev` (pytest + httpx).
 - Verify the install: `pytest -x` (generates `test_data/` fixtures on first run, fully offline).
 
 [back to top](#top)
@@ -433,7 +433,7 @@ python scripts/calibrate_sky_model.py --manifest calib_out/frame_manifest.csv --
 | Everything rejected as `blur` | `blur_threshold` too high for your lens/resolution — inspect `blur_score` values in the manifest and lower it |
 | Frames land one zone early/late | GPX vs camera clock drift — see [Known limitations](#known-limitations) |
 | `ImportError: gpxpy`/`networkx` | install with `.[coverage]` |
-| `normalize_output needs csbdeep` | install with `.[normalize]` |
+| `normalize_output needs csbdeep` | re-run the install to pick up the new dependency, or set `illumination.normalize_output: false` |
 
 [back to top](#top)
 
