@@ -106,7 +106,7 @@ def write_video_verified(dest_stem: Path, frame_fn) -> Path:
         f"{[c for c, _ in CODEC_CANDIDATES]}; this OpenCV build has no "
         "usable video encoder. Install the opencv-python (or "
         "opencv-python-headless) wheel rather than a source build, or use "
-        "a Python version with prebuilt OpenCV wheels (e.g. 3.11-3.13)."
+        "a Python version with prebuilt OpenCV wheels (e.g. 3.12-3.13)."
     )
 
 

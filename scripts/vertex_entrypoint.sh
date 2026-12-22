@@ -22,13 +22,13 @@ cd "$(dirname "$0")/.."
 OUT_DIR="${DASHCAM_OUTPUT_DIR:-vertex_run_out}"
 export PYTHONPATH="${PWD}/src${PYTHONPATH:+:$PYTHONPATH}"
 
-# The pipeline targets Python >= 3.11; fail fast with a clear message if the
-# chosen training image is older (pick a py311+ image in GCP_Cloud_Send's
+# The pipeline targets Python >= 3.12; fail fast with a clear message if the
+# chosen training image is older (pick a py312+ image in GCP_Cloud_Send's
 # "Docker Image" field — see DEPLOY.md).
 python - <<'EOF'
 import sys
-if sys.version_info < (3, 11):
-    sys.exit(f"Cloud_Dashcam_POC needs Python >= 3.11; container has "
+if sys.version_info < (3, 12):
+    sys.exit(f"Cloud_Dashcam_POC needs Python >= 3.12; container has "
              f"{sys.version.split()[0]}. Choose a newer training image.")
 EOF
 

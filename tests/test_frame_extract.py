@@ -6,8 +6,10 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
+import cv2
 import numpy as np
 import pytest
+import zarr
 
 from frame_extract import (
     ExtractionPipeline, FrameExtractor, FrameQualityGate, Settings,
@@ -43,7 +45,8 @@ def settings(tmp_path):
         forecast_provider="none",
         cache_path=str(tmp_path / "cache.json"),
     )
-    return replace(base, illumination=illumination)
+    output = replace(base.output, jxl_effort=1)  # speed over size
+    return replace(base, illumination=illumination, output=output)
 
 
 def _sharp_frame() -> np.ndarray:
@@ -79,6 +82,14 @@ class TestConfig:
         """Crop/sample must be frozen models, not mutable dicts."""
         assert not isinstance(settings.input.crop, dict)
         assert not isinstance(settings.input.sample, dict)
+
+    @pytest.mark.parametrize("bad", [
+        {"image_format": "tiff"}, {"jxl_distance": -1.0}, {"jxl_effort": 11},
+        {"png_compression": 10},
+    ])
+    def test_output_bounds_enforced(self, settings, bad):
+        with pytest.raises(ValueError):
+            replace(settings.output, **bad)
 
     def test_gpx_override(self, settings):
         out = settings.with_overrides(gpx=Path("track.gpx"))
@@ -198,6 +209,36 @@ class TestExtractor:
         video = TEST_DATA / "videos" / "CAR01_20240315_083000_CAM01.mp4"
         _, stats = extractor.extract(video, tmp_path / "tf_out")
         assert stats["total_frames"] >= stats["slice_frames"]
+
+    def test_zarr_store_mirrors_kept_frames(self, settings, tmp_path):
+        """The store's per-frame arrays must agree with the kept records,
+        including timestamps re-derived after PTS trust is lost."""
+        extractor = FrameExtractor(settings)
+        video = TEST_DATA / "videos" / "CAR01_20240315_083000_CAM01.mp4"
+        inverted = 255 - _sharp_frame()
+        with patch("frame_extract.extractor.TimestampedFrameIterator") as it:
+            it.return_value = iter([(3, 999.0, _sharp_frame()), (33, 0.0, inverted)])
+            kept, stats = extractor.extract(video, tmp_path)
+        assert len(kept) == 2
+        group = zarr.open_group(tmp_path / f"{video.stem}.ome.zarr", mode="r")
+        assert group["0"].shape == (len(kept), 3, 240, 320)
+        assert list(group["frame_index"][:]) == [f.frame_index for f in kept]
+        np.testing.assert_allclose(
+            group["timestamps_ms"][:],
+            [f.frame_index / stats["fps"] * 1000.0 for f in kept],
+        )
+        assert all(f.output_path.is_file() for f in kept)
+
+    @pytest.mark.parametrize("image_format", ["png", "jpg"])
+    def test_image_file_formats(self, settings, tmp_path, image_format):
+        output = replace(settings.output, image_format=image_format, resize_width=160)
+        extractor = FrameExtractor(replace(settings, output=output))
+        video = TEST_DATA / "videos" / "CAR01_20240315_083000_CAM01.mp4"
+        kept, _ = extractor.extract(video, tmp_path)
+        assert kept
+        assert all(f.output_path.suffix == f".{image_format}" for f in kept)
+        assert cv2.imread(str(kept[0].output_path)).shape == (120, 160, 3)
+        assert not list(tmp_path.glob("*.ome.zarr"))
 
 
 class TestPipeline:

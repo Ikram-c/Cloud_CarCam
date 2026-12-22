@@ -246,14 +246,23 @@ class OutputConfig:
     """Image export format, manifest, and bridge settings."""
 
     image_format: str
+    jxl_distance: float
+    jxl_effort: int
+    png_compression: int
     jpeg_quality: int
     resize_width: Optional[int]
     manifest_name: str
     export_kept_slices: bool
 
     def __post_init__(self):
-        if self.image_format not in ("png", "jpg"):
-            raise ValueError("image_format must be 'png' or 'jpg'")
+        if self.image_format not in ("zarr", "png", "jpg"):
+            raise ValueError("image_format must be zarr|png|jpg")
+        if not 0.0 <= self.jxl_distance <= 25.0:
+            raise ValueError("jxl_distance must be in [0, 25]")
+        if not 1 <= self.jxl_effort <= 10:
+            raise ValueError("jxl_effort must be in [1, 10]")
+        if not 0 <= self.png_compression <= 9:
+            raise ValueError("png_compression must be in [0, 9]")
         if not 1 <= self.jpeg_quality <= 100:
             raise ValueError("jpeg_quality must be in [1, 100]")
         if self.resize_width is not None and self.resize_width <= 0:

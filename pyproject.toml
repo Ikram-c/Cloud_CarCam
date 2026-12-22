@@ -6,16 +6,19 @@ build-backend = "setuptools.build_meta"
 name = "Cloud_Dashcam_POC"
 version = "0.5.0"
 description = "Quality-gated, illumination-aware, coverage-chunked frame extraction"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.139.2",
     "httpx2>=2.7.0",
+    "imagecodecs-zarr>=2026.11.11",
     "numpy>=1.26",
+    "ome-zarr>=0.21.0",
     "opencv-python>=4.9",
     "pandas>=2.1",
     "pytest>=9.1.1",
     "pyyaml>=6.0",
     "requests>=2.31",
+    "zarr>=3.4",
 ]
 
 [project.optional-dependencies]

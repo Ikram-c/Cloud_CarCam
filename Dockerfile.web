@@ -7,7 +7,7 @@
 # The "Run Local Demo" flow works entirely in-container: synthetic
 # fixtures are pre-generated at build time, telemetry uses the bundled
 # GPX track, and the forecast degrades gracefully offline.
-FROM python:3.11-slim
+FROM python:3.12-slim
 
 # libgl1/libglib2.0-0: opencv-python (pyproject dep) links libGL.
 RUN apt-get update && apt-get install -y --no-install-recommends \
