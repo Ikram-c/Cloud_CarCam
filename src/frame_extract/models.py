@@ -184,6 +184,9 @@ class IlluminationState:
 class ExtractedFrame:
     """One frame written to disk, with provenance and metrics.
 
+    ``output_path`` is the file holding this frame alone: an image, or
+    the frame's chunk inside the video's OME-Zarr store.
+
     ``timestamp_sec`` derives from container PTS where the container's
     timestamps are sane (``timestamp_source == 'pts'``), else from
     frame_index / fps (``timestamp_source == 'index_fps'``). Within one

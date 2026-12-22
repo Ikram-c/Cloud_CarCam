@@ -76,8 +76,11 @@ coverage:
       urban_4g: [-1.59, 53.79, -1.53, 53.81]
 
 output:
-  image_format: png             # png | jpg
-  jpeg_quality: 90
+  image_format: zarr            # zarr (OME-Zarr store per video) | png | jpg
+  jxl_distance: 0.0             # zarr: 0 = lossless; 1 = visually lossless, ~3x smaller
+  jxl_effort: 9                 # zarr: 1 (fastest) .. 10 (~3.5% smaller than 9, ~17x slower)
+  png_compression: 9            # png + reflectance, lossless: 0 (fastest) .. 9 (smallest)
+  jpeg_quality: 90              # jpg
   resize_width: null
   manifest_name: frame_manifest.csv
   export_kept_slices: true

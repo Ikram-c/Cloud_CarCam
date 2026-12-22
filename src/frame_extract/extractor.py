@@ -16,6 +16,7 @@ from .config import Settings
 from .illumination import IlluminationEstimator
 from .intrinsic import WeissReflectanceEstimator
 from .models import ExtractedFrame, FrameSlice, QualityResult
+from .ome_zarr_store import STORE_SUFFIX, OmeZarrFrameStore
 from .quality import FrameQualityGate
 from .video_scanner import VideoScanner
 
@@ -131,6 +132,7 @@ class FrameExtractor:
             self.intrinsic.reset()
         self._segment_counter = 0
 
+        store = self._open_store(video_path, output_dir)
         kept: List[ExtractedFrame] = []
         stats = {
             "fps": fps,
@@ -207,8 +209,12 @@ class FrameExtractor:
                         and self.settings.illumination.normalize_output):
                     to_write = self.illumination.normalize(frame)
                     normalized = True
-                saved = self._write_frame(to_write, video_path, output_dir,
-                                          frame_idx, result)
+                to_write = self._resize(to_write)
+                if store is not None:
+                    saved = store.append(to_write)
+                else:
+                    saved = self._write_image(to_write, video_path, output_dir,
+                                              frame_idx, result)
                 if saved is not None:
                     kept.append(ExtractedFrame(
                         video_path=video_path, frame_index=frame_idx,
@@ -226,6 +232,8 @@ class FrameExtractor:
                     logger.info("Reached max_frames_per_video for %s", video_path.name)
                     break
         stats["reflectance"] += self._flush_intrinsic(video_path, output_dir)
+        if store is not None:
+            store.finalize(kept, fps=fps, every=interval)
         logger.info(
             "%s: kept %d of %d sampled", video_path.name, len(kept), stats["sampled"]
         )
@@ -271,14 +279,58 @@ class FrameExtractor:
                     f"{video_path.stem}_seg{self._segment_counter:03d}"
                     f"_T{self.intrinsic.frame_count}.png"
                 )
-                if cv2.imwrite(str(ref_dir / name), reflectance):
+                if cv2.imwrite(str(ref_dir / name), reflectance,
+                               self._png_params()):
                     written = 1
                     logger.info("Reflectance frame: %s", name)
                 self._segment_counter += 1
         self.intrinsic.reset()
         return written
 
-    def _write_frame(
+    def _open_store(
+        self, video_path: Path, output_dir: Path,
+    ) -> Optional[OmeZarrFrameStore]:
+        """Open the video's OME-Zarr store if that format is selected.
+
+        Args:
+            video_path (Path): Source video (for the store name).
+            output_dir (Path): Per-video output directory.
+
+        Returns:
+            Optional[OmeZarrFrameStore]: The store, or None when frames
+                go to individual image files.
+        """
+        c = self.settings.output
+        if c.image_format != "zarr":
+            return None
+        return OmeZarrFrameStore(
+            output_dir / f"{video_path.stem}{STORE_SUFFIX}",
+            distance=c.jxl_distance, effort=c.jxl_effort,
+        )
+
+    def _resize(self, frame: np.ndarray) -> np.ndarray:
+        """Scale a frame to ``output.resize_width``, if configured.
+
+        Args:
+            frame (np.ndarray): The frame to scale.
+
+        Returns:
+            np.ndarray: The scaled frame, or the input unchanged.
+        """
+        width = self.settings.output.resize_width
+        if width is None or frame.shape[1] == width:
+            return frame
+        scale = width / frame.shape[1]
+        return cv2.resize(
+            frame, (width, int(frame.shape[0] * scale)),
+            interpolation=cv2.INTER_AREA,
+        )
+
+    def _png_params(self) -> list:
+        """cv2.imwrite parameters for lossless PNG output."""
+        return [cv2.IMWRITE_PNG_COMPRESSION, self.settings.output.png_compression]
+
+    def _write_image(
         self,
         frame: np.ndarray,
         video_path: Path,
@@ -286,7 +338,7 @@ class FrameExtractor:
         frame_idx: int,
         result: QualityResult,
     ) -> Optional[Path]:
-        """Optionally resize and write one accepted frame.
+        """Write one accepted frame as an individual image file.
 
         Args:
             frame (np.ndarray): The frame to write.
@@ -299,22 +351,16 @@ class FrameExtractor:
             Optional[Path]: The written path, or None on failure.
         """
         c = self.settings.output
-        out = frame
-        if c.resize_width is not None and frame.shape[1] != c.resize_width:
-            scale = c.resize_width / frame.shape[1]
-            out = cv2.resize(
-                frame, (c.resize_width, int(frame.shape[0] * scale)),
-                interpolation=cv2.INTER_AREA,
-            )
         name = (
             f"{video_path.stem}_f{frame_idx:06d}"
             f"_blur{result.blur_score:.0f}.{c.image_format}"
         )
         path = output_dir / name
         params = (
-            [cv2.IMWRITE_JPEG_QUALITY, c.jpeg_quality] if c.image_format == "jpg" else []
+            [cv2.IMWRITE_JPEG_QUALITY, c.jpeg_quality]
+            if c.image_format == "jpg" else self._png_params()
         )
-        if not cv2.imwrite(str(path), out, params):
+        if not cv2.imwrite(str(path), frame, params):
             logger.warning("Failed to write frame: %s", path)
             return None
         return path

@@ -1,11 +1,11 @@
 # Optional custom training image for the GCP_Cloud_Send "Docker Image"
-# environment option. Provides Python 3.11 + gsutil (required: the app's
+# environment option. Provides Python 3.12 + gsutil (required: the app's
 # generated job command fetches the staged source tarball with gsutil)
 # with the headless requirements preinstalled.
 #
 #   docker build -t REGION-docker.pkg.dev/PROJECT/REPO/dashcam-poc:latest .
 #   docker push  REGION-docker.pkg.dev/PROJECT/REPO/dashcam-poc:latest
-FROM python:3.11-slim
+FROM python:3.12-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         curl gnupg ca-certificates \

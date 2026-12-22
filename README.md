@@ -14,6 +14,7 @@ Quality-gated, illumination-aware, coverage-chunked frame extraction from vehicl
 - [Illumination estimation](#illumination-estimation)
 - [Weiss reflectance recovery](#weiss-reflectance-recovery)
 - [Coverage chunking](#coverage-chunking)
+- [OME-Zarr frame store](#ome-zarr-frame-store)
 - [Web control panel](#web-control-panel)
 - [Configuration](#configuration)
 - [Installation](#installation)
@@ -53,6 +54,7 @@ flowchart TB
         CFG[config.py<br/>frozen Settings]
         PIPE[pipeline.py<br/>orchestration]
         EXT[extractor.py<br/>per-video loop]
+        STORE[ome_zarr_store.py<br/>frame export]
     end
     subgraph Estimation
         GATE[quality.py]
@@ -81,6 +83,7 @@ flowchart TB
     ILLUM --> PROBE
     ILLUM --> GNSS
     EXT --> WEISS
+    EXT --> STORE
     PIPE --> COV --> RG --> GEO
     RG --> OV
 ```
@@ -105,7 +108,7 @@ flowchart LR
     TEL --> EXT
     TEL --> COV[CoverageChunker]
     SKY --> EXT
-    EXT --> K[Kept frames<br/>PNG/JPG]
+    EXT --> K[Kept frames<br/>OME-Zarr or PNG/JPG]
     EXT --> R[Reflectance frames]
     EXT --> M[frame_manifest.csv]
     EXT --> VS[video_summaries.csv]
@@ -116,7 +119,7 @@ flowchart LR
 
 - **Inputs**: video directory, GPX telemetry, `config.yaml`, optional hourly cloud forecast.
 - **Per-frame path**: sample → crop → illumination prior → quality gates → write or reject.
-- **Outputs**: images, reflectance frames, CSV manifests, and two YAML bridges (`kept_slices.yaml` for video-zarr, `coverage_chunks.yaml` for upload scheduling). See [Outputs](#outputs).
+- **Outputs**: an OME-Zarr store of kept frames per video, reflectance frames, CSV manifests, and two YAML bridges (`kept_slices.yaml` for video-zarr, `coverage_chunks.yaml` for upload scheduling). See [Outputs](#outputs).
 
 [back to top](#top)
 
@@ -253,6 +256,45 @@ flowchart TB
 
 ---
 
+<a name="ome-zarr-frame-store"></a>
+## OME-Zarr frame store
+
+`ome_zarr_store.py` — each video's kept frames form one [OME-Zarr](https://ngff.openmicroscopy.org/) 0.5 image (Zarr v3), written frame by frame so memory stays flat.
+
+| Path in `<video-stem>.ome.zarr` | Shape | Content |
+|---|---|---|
+| `0` | `(t, c, y, x)` | RGB `uint8` frames, one chunk each |
+| `frame_index` | `(t,)` | source-frame index |
+| `timestamps_ms` | `(t,)` | exact presentation time; the OME `t` scale is only the nominal sampling period, because gates drop frames |
+
+- Frames are compressed with **lossless JPEG XL**. Average over six 1280×720 frames from two forward-facing car videos:
+
+| Encoding | kB / frame | vs. OpenCV PNG |
+|---|---|---|
+| **JPEG XL, effort 9 (default)** | **319** | **0.33×** |
+| WebP lossless | 389 | 0.40× |
+| JPEG 2000 lossless | 514 | 0.53× |
+| PNG, level 9 | 663 | 0.68× |
+| PNG, OpenCV default | 971 | 1.00× |
+| Blosc-Zstd, level 9 | 1209 | 1.25× |
+
+- `output.jxl_distance` above 0 goes lossy: on the same footage, `1.0` (visually lossless) shrinks frames about 3× further. `output.jxl_effort: 10` saves another ~3.5% for ~17× the encode time.
+- Reading needs `pip install imagecodecs-zarr`, which registers the codec with Zarr automatically. Viewers without JPEG XL support cannot open the store; set `output.image_format: png` for those.
+
+```python
+import zarr
+
+store = zarr.open_group("extracted_frames/<video-stem>/<video-stem>.ome.zarr", mode="r")
+frame = store["0"][5]                  # sixth kept frame, (c, y, x) RGB
+seconds = store["timestamps_ms"][5] / 1000
+```
+
+- `output_path` in the manifest points at the frame's own chunk, which is a complete JPEG XL image: `imagecodecs.jpegxl_decode(Path(output_path).read_bytes())` decodes it without Zarr.
+
+[back to top](#top)
+
+---
+
 <a name="web-control-panel"></a>
 ## Web control panel
 
@@ -298,7 +340,7 @@ All sections in `config.yaml`, validated at load:
 | `telemetry` | GPX path or GCS bucket/blob, mock flag |
 | `illumination` | sky-model constants, probes, fusion gain, forecast endpoints |
 | `coverage` | carrier selection, per-network zone bboxes, manifest name |
-| `output` | image format, manifests, video-zarr bridge export |
+| `output` | frame format (`zarr`, `png`, `jpg`), compression, manifests, video-zarr bridge export |
 | `runtime` | paths, bounds, workers, failure budget |
 | `ui` | web panel host/port |
 
@@ -311,7 +353,7 @@ CLI carries only overrides: `--videos`, `--output`, `--gpx`, `--config`.
 <a name="installation"></a>
 ## Installation
 
-- **Prerequisites**: Python ≥ 3.11. `pymediainfo` additionally needs the native `libmediainfo` library (`apt install libmediainfo0v5` / `brew install media-info`); without it, timestamp resolution falls back to filename parsing automatically.
+- **Prerequisites**: Python ≥ 3.12 (required by `ome-zarr`). `pymediainfo` additionally needs the native `libmediainfo` library (`apt install libmediainfo0v5` / `brew install media-info`); without it, timestamp resolution falls back to filename parsing automatically.
 - **Install** (editable, with all extras):
 
 ```bash
@@ -395,6 +437,8 @@ python scripts/calibrate_sky_model.py --manifest calib_out/frame_manifest.csv --
 | Symptom | Likely cause / fix |
 |---|---|
 | `Missing config section for TelemetryConfig` | `config.yaml` predates the telemetry refactor — add the `telemetry:` section |
+| `TypeError: OutputConfig.__init__() missing … 'jxl_distance'` | `config.yaml` predates the OME-Zarr store — copy the `jxl_*` and `png_compression` keys into its `output:` section |
+| `UnknownCodecError: … 'imagecodecs_jpegxl'` when reading a store | `pip install imagecodecs-zarr` in the reading environment |
 | "no parseable timestamp; illumination disabled" | filename doesn't match the pattern and container has no date — rename or set `metadata_source: filename` off |
 | `coverage_chunks.yaml` never appears | `coverage.enabled: false`, or telemetry failed to resolve (check the startup warning) |
 | Everything rejected as `blur` | `blur_threshold` too high for your lens/resolution — inspect `blur_score` values in the manifest and lower it |
@@ -412,7 +456,7 @@ python scripts/calibrate_sky_model.py --manifest calib_out/frame_manifest.csv --
 pytest -x
 ```
 
-- Seven modules, fully offline: config/gates/extractor/pipeline, illumination + solar geometry, Weiss recovery, container metadata (MediaInfo mocked), probes (DNN mocked), coverage (geometry, graph, provider with mock GCS), webapp (pipeline patched).
+- Eight modules, fully offline: config/gates/extractor/pipeline, OME-Zarr store, illumination + solar geometry, Weiss recovery, container metadata (MediaInfo mocked), probes (DNN mocked), coverage (geometry, graph, provider with mock GCS), webapp (pipeline patched).
 - Session-scoped fixture auto-generates `test_data/` on first run.
 
 [back to top](#top)
@@ -424,7 +468,8 @@ pytest -x
 
 | Artifact | Format | Purpose |
 |---|---|---|
-| `<video-stem>/*.png` | image | accepted frames, metrics in filename |
+| `<video-stem>/<video-stem>.ome.zarr` | OME-Zarr 0.5 | accepted frames, see [OME-Zarr frame store](#ome-zarr-frame-store) |
+| `<video-stem>/*.png`, `*.jpg` | image | accepted frames, metrics in filename; replaces the store when `output.image_format` is `png` or `jpg` |
 | `<video-stem>/reflectance/*.png` | image | Weiss reflectance per static segment |
 | `frame_manifest.csv` | CSV | per-frame metrics, timestamps + provenance, illumination state |
 | `video_summaries.csv` | CSV | per-video acceptance/rejection counts |

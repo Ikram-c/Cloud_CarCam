@@ -86,11 +86,11 @@ change — everything the flow expects lives here.
 | Code path | the repo root (`Cloud_Dashcam_POC/`) |
 | Requirements file | `requirements.txt` (headless: `opencv-python-headless`, no UI extras) |
 | Command | `bash scripts/vertex_entrypoint.sh` |
-| Docker image (recommended) | a Python ≥ 3.11 training image with gsutil — build/push the included `Dockerfile`, or pick a `py311`-tagged Vertex prebuilt training image |
+| Docker image (recommended) | a Python ≥ 3.12 training image with gsutil — build/push the included `Dockerfile`, or pick a `py312`-tagged Vertex prebuilt training image |
 | Machine type | any CPU type (e.g. `n1-standard-4`); the pipeline is CPU-only |
 
 Note on images: the app's default training image may ship an older Python.
-The pipeline requires ≥ 3.11, and the entrypoint fails fast with a clear
+The pipeline requires ≥ 3.12, and the entrypoint fails fast with a clear
 message if the container is older. The image must include `gsutil`, since
 GCP_Cloud_Send's generated setup command uses it to fetch the staged source.
 
@@ -108,7 +108,7 @@ GCP_Cloud_Send's generated setup command uses it to fetch the staged source.
   `DASHCAM_GPX_URI` to a `gs://` GPX track. The entrypoint fetches both and
   runs `frame_extract.cli` against `config.yaml`.
 
-In both modes the entrypoint copies results (kept frames, reflectance,
+In both modes the entrypoint copies results (OME-Zarr frame stores, reflectance,
 `frame_manifest.csv`, `video_summaries.csv`, `kept_slices.yaml`,
 `coverage_chunks.yaml`) to the job's GCS output directory
 (`AIP_MODEL_DIR`, under `gs://<staging>/vertex-jobs/<job>/`), so they are
@@ -131,9 +131,9 @@ screen with a Local/Cloud toggle:
   `pip install -e ".[cloud]"`.
 
 Note: Google's prebuilt Vertex training images currently top out at
-Python 3.10, below this repo's ≥ 3.11 floor — so the container image field
+Python 3.10, below this repo's ≥ 3.12 floor — so the container image field
 should point at the image built from the included `Dockerfile` (or any
-py311+ image with gsutil).
+py312+ image with gsutil).
 
 ## Local rehearsal (no cloud)
 
