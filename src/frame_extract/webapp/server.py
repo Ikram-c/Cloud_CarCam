@@ -28,13 +28,12 @@ from typing import Dict, List, Literal, Optional, Sequence
 
 import yaml
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..config import Settings
 from ..models import ProgressEvent, VideoSummary
 from ..pipeline import ExtractionPipeline
-from .hardening import create_hardened_app, loopback_only, render_page
+from .hardening import JsonLogFormatter, create_hardened_app, loopback_only
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +46,9 @@ GateKey = Literal[
 DEMO_VIDEOS = "test_data/videos"
 DEMO_GPX = "test_data/track.gpx"
 DEMO_OUTPUT = "extracted_frames"
+# Per visitor per minute. The page polls twice a second during a run, so
+# the overall limit leaves room for several people behind one address.
+DEMO_RATE_LIMITS = {"/": 600, "/api/extract": 10}
 
 MAX_PATH_CHARS = 1024
 MAX_NAME_CHARS = 255
@@ -519,8 +521,10 @@ def create_app(
     Returns:
         FastAPI: The configured application.
     """
-    app = create_hardened_app("Cloud Optimised DashCam", allowed_hosts)
-    page = render_page("index.html")
+    app = create_hardened_app(
+        "Cloud Optimised DashCam", "index.html", allowed_hosts,
+        DEMO_RATE_LIMITS if demo_only else None,
+    )
     job = JobState()
     cache: dict = {"settings": None}
 
@@ -528,10 +532,6 @@ def create_app(
         if cache["settings"] is None:
             cache["settings"] = Settings.load(Path(config_path))
         return cache["settings"]
-
-    @app.get("/", response_class=HTMLResponse)
-    def index() -> str:
-        return page
 
     @app.get("/api/status")
     def status() -> dict:
@@ -604,9 +604,6 @@ def main():
 
     import uvicorn
 
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s",
-    )
     parser = argparse.ArgumentParser(description="Frame extraction web panel")
     parser.add_argument("--config", type=Path, default=Path("config.yaml"))
     parser.add_argument("--host", default=None,
@@ -617,6 +614,14 @@ def main():
                         help="Only run the bundled demo and refuse paths from "
                              "the browser; use for any public URL")
     args = parser.parse_args()
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s",
+    )
+    server_options = {}
+    if args.demo_only:
+        # Everything as JSON lines, and the app logs requests itself.
+        logging.getLogger().handlers[0].setFormatter(JsonLogFormatter())
+        server_options = {"log_config": None, "access_log": False}
     host, port = "127.0.0.1", 8321
     try:
         ui = Settings.load(args.config).ui
@@ -635,7 +640,7 @@ def main():
         )
     uvicorn.run(
         create_app(args.config, args.demo_only, allowed_hosts),
-        host=host, port=port, server_header=False,
+        host=host, port=port, server_header=False, **server_options,
     )
 
 

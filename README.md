@@ -311,7 +311,7 @@ sequenceDiagram
 
 - Gate toggles neutralise thresholds via `dataclasses.replace` (a disabled gate can never fire) and AND with the YAML — the browser can disable what config enables, never the reverse.
 - Binds to `ui.host` (default `127.0.0.1`). The API accepts filesystem paths and has no login, so for any other address add `--demo-only`, which runs the bundled footage and refuses every path the browser sends. The Cloud Run image does this; see [DEPLOY.md](DEPLOY.md).
-- `webapp/hardening.py` gives the panel and the launcher their security headers, cross-site and Host checks, request size cap, and asset caching. The Content-Security-Policy blocks inline code, so scripts and styles belong in `webapp/static/`.
+- `webapp/hardening.py` gives the panel and the launcher their security headers, cross-site and Host checks, request size cap, and asset caching, plus rate limits and JSON logs in `--demo-only` mode. The Content-Security-Policy blocks inline code, so scripts and styles belong in `webapp/static/`.
 
 [back to top](#top)
 
@@ -447,7 +447,7 @@ python scripts/calibrate_sky_model.py --manifest calib_out/frame_manifest.csv --
 pytest -x
 ```
 
-- Nine modules, fully offline: config/gates/extractor/pipeline, illumination + solar geometry, exposure gating over frame sequences, tone normalisation, Weiss recovery, probes (DNN mocked), coverage (geometry, graph, provider with mock GCS), webapp (pipeline patched), web hardening (headers, request checks, demo-only mode, launcher validation).
+- Nine modules, fully offline: config/gates/extractor/pipeline, illumination + solar geometry, exposure gating over frame sequences, tone normalisation, Weiss recovery, probes (DNN mocked), coverage (geometry, graph, provider with mock GCS), webapp (pipeline patched), web hardening (headers, request checks, rate limits, logs, demo-only mode, launcher validation).
 - Session-scoped fixture auto-generates `test_data/` on first run.
 
 [back to top](#top)

@@ -21,11 +21,10 @@ from pathlib import Path
 from typing import Annotated, Literal, Optional, Sequence
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, BeforeValidator, ConfigDict, StringConstraints
 
 from ..config import Settings
-from .hardening import LOOPBACK_HOSTS, create_hardened_app, loopback_only, render_page
+from .hardening import LOOPBACK_HOSTS, create_hardened_app, loopback_only
 
 logger = logging.getLogger(__name__)
 
@@ -205,14 +204,11 @@ def create_app(
     Returns:
         FastAPI: The configured application.
     """
-    app = create_hardened_app("Cloud Optimised DashCam — Launcher", allowed_hosts)
-    page = render_page("splash.html")
+    app = create_hardened_app(
+        "Cloud Optimised DashCam — Launcher", "splash.html", allowed_hosts,
+    )
     cloud = _CloudState()
     panel = _LocalPanel(config_path)
-
-    @app.get("/", response_class=HTMLResponse)
-    def index() -> str:
-        return page
 
     @app.get("/api/options")
     def options() -> dict:

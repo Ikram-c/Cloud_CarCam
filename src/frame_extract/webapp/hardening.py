@@ -5,14 +5,21 @@ of the Host header, a size cap on request bodies, rejection of
 state-changing requests that another site made the browser send, and
 security headers on the response. Both apps listen without a login, so
 the Host and cross-site checks are what stop any web page the user visits
-from driving the panel on their own machine.
+from driving the panel on their own machine. A public deployment adds
+per-visitor rate limits and one structured log line per request.
 """
 
 import hashlib
+import ipaddress
 import json
+import logging
 import re
+import time
+import uuid
+from collections import Counter
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Callable, Mapping, Optional, Sequence
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
@@ -23,6 +30,8 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.exceptions import HTTPException
 from starlette.middleware.gzip import GZipMiddleware
 
+access_logger = logging.getLogger("frame_extract.access")
+
 WEB_ROOT = Path(__file__).parent
 STATIC_ROOT = WEB_ROOT / "static"
 STATIC_URL = "/static"
@@ -32,6 +41,8 @@ GZIP_MIN_BYTES = 1024
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 SAME_SITE_FETCHES = ("same-origin", "none")
+RATE_WINDOW_S = 60
+IPV6_SITE_PREFIX = 64    # one visitor normally holds a whole /64
 
 # Everything is served from this origin. blob: is the reviewer's own
 # video file, which the page plays without uploading it.
@@ -64,6 +75,86 @@ CACHE_FOREVER = "public, max-age=31536000, immutable"
 
 ROBOTS_TXT = "User-agent: *\nDisallow: /api/\n"
 _ASSET = re.compile(rf'(?<=")({STATIC_URL}/([\w.-]+))(?=")')
+_TRACE_ID = re.compile(r"[0-9a-f]{32}(?=/|$)")
+
+
+class JsonLogFormatter(logging.Formatter):
+    """One JSON object per line, in the shape Cloud Logging understands."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        """Render a record, with its traceback inside the message."""
+        message = record.getMessage()
+        if record.exc_info:
+            message = f"{message}\n{self.formatException(record.exc_info)}"
+        return json.dumps({
+            "severity": record.levelname,
+            "time": datetime.fromtimestamp(
+                record.created, timezone.utc).isoformat(),
+            "logger": record.name,
+            "message": message,
+            **getattr(record, "fields", {}),
+        }, default=str)
+
+
+class RateLimiter:
+    """Counts requests per client in fixed windows.
+
+    Counts are dropped when the window ends, which also bounds memory.
+    """
+
+    def __init__(self, limit: int, clock: Callable[[], float] = time.monotonic):
+        """Set the allowance.
+
+        Args:
+            limit (int): Requests allowed per client per window.
+            clock (Callable[[], float]): Seconds source.
+        """
+        self._limit = limit
+        self._clock = clock
+        self._window = 0
+        self._counts: Counter = Counter()
+
+    def retry_after(self, client: str) -> int:
+        """Count one request.
+
+        Args:
+            client (str): Who is asking.
+
+        Returns:
+            int: Zero when allowed, else seconds until the window ends.
+        """
+        window, elapsed = divmod(self._clock(), RATE_WINDOW_S)
+        if window != self._window:
+            self._window = window
+            self._counts.clear()
+        self._counts[client] += 1
+        if self._counts[client] <= self._limit:
+            return 0
+        return int(RATE_WINDOW_S - elapsed) + 1
+
+
+def _client_address(scope, headers: Headers) -> str:
+    """Identify the visitor behind the hosting proxy.
+
+    Only the last ``X-Forwarded-For`` entry is used: the proxy adds it.
+    Anything before it is whatever the visitor chose to send.
+
+    Args:
+        scope: The ASGI scope.
+        headers (Headers): The request headers.
+
+    Returns:
+        str: An IPv4 address, an IPv6 /64, or "unknown".
+    """
+    forwarded = ",".join(headers.getlist("x-forwarded-for"))
+    peer = scope["client"][0] if scope.get("client") else ""
+    try:
+        address = ipaddress.ip_address(forwarded.split(",")[-1].strip() or peer)
+    except ValueError:
+        return "unknown"
+    if address.version == 4:
+        return str(address)
+    return str(ipaddress.ip_network((address, IPV6_SITE_PREFIX), strict=False))
 
 
 def _is_cross_site(headers: Headers) -> bool:
@@ -89,22 +180,62 @@ def _is_cross_site(headers: Headers) -> bool:
 class HardeningMiddleware:
     """Request checks and response headers, as plain ASGI."""
 
-    def __init__(self, app, allowed_hosts: Optional[Sequence[str]] = None):
+    def __init__(
+        self, app, allowed_hosts: Optional[Sequence[str]] = None,
+        rate_limits: Optional[Mapping[str, int]] = None,
+    ):
         """Wrap an ASGI app.
 
         Args:
             app: The downstream ASGI application.
             allowed_hosts (Optional[Sequence[str]]): Hostnames to
                 accept; None accepts any.
+            rate_limits (Optional[Mapping[str, int]]): Path prefix to
+                requests per minute per visitor. Setting it marks a
+                public deployment, which also logs every request.
         """
         self.app = app
         self.allowed_hosts = allowed_hosts
+        self.public = rate_limits is not None
+        self.limiters = {
+            prefix: RateLimiter(limit)
+            for prefix, limit in (rate_limits or {}).items()
+        }
 
     async def __call__(self, scope, receive, send):
-        """Check one request, then add headers to its response."""
+        """Serve one request, and log it on a public deployment."""
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+        if not self.public:
+            await self._serve(scope, receive, send)
+            return
+        started = time.perf_counter()
+        status = 500    # what the server sends if the app raises
+
+        async def send_noting_status(message):
+            nonlocal status
+            if message["type"] == "http.response.start":
+                status = message["status"]
+            await send(message)
+
+        try:
+            await self._serve(scope, receive, send_noting_status)
+        finally:
+            headers = Headers(scope=scope)
+            trace = _TRACE_ID.match(headers.get("x-cloud-trace-context", ""))
+            access_logger.info("%s %s %d", scope["method"], scope["path"], status, extra={
+                "fields": {
+                    "request_id": trace[0] if trace else uuid.uuid4().hex,
+                    "client": _client_address(scope, headers),
+                    "route": scope["path"],
+                    "status": status,
+                    "latency_ms": round((time.perf_counter() - started) * 1000, 1),
+                },
+            })
+
+    async def _serve(self, scope, receive, send):
+        """Check one request, then add headers to its response."""
         headers = Headers(scope=scope)
 
         async def send_hardened(message):
@@ -112,12 +243,23 @@ class HardeningMiddleware:
                 self._add_headers(scope, headers, message)
             await send(message)
 
-        async def refuse(status: int, detail: str):
+        async def refuse(status: int, detail: str, extra: Optional[dict] = None):
             response = PlainTextResponse(
                 json.dumps({"detail": detail}), status_code=status,
-                media_type="application/json",
+                media_type="application/json", headers=extra,
             )
             await response(scope, receive, send_hardened)
+
+        for prefix, limiter in self.limiters.items():
+            if not scope["path"].startswith(prefix):
+                continue
+            wait = limiter.retry_after(_client_address(scope, headers))
+            if wait:
+                await refuse(
+                    429, f"too many requests; try again in {wait} s",
+                    {"Retry-After": str(wait)},
+                )
+                return
 
         hostname = urlsplit(f"//{headers.get('host', '')}").hostname
         if self.allowed_hosts is not None and hostname not in self.allowed_hosts:
@@ -187,15 +329,19 @@ def render_page(name: str) -> str:
 
 
 def create_hardened_app(
-    title: str, allowed_hosts: Optional[Sequence[str]] = None,
+    title: str, page: str, allowed_hosts: Optional[Sequence[str]] = None,
+    rate_limits: Optional[Mapping[str, int]] = None,
 ) -> FastAPI:
     """Build a FastAPI app with the shared protections and assets.
 
     Args:
         title (str): Application title.
+        page (str): HTML filename to serve at ``/``.
         allowed_hosts (Optional[Sequence[str]]): Host header values to
             accept; None accepts any. Set it when listening on loopback,
             where an unexpected Host means DNS rebinding.
+        rate_limits (Optional[Mapping[str, int]]): Path prefix to
+            requests per minute per visitor, for a public deployment.
 
     Returns:
         FastAPI: The app, ready for routes.
@@ -203,8 +349,11 @@ def create_hardened_app(
     # The interactive docs load third-party scripts and publish the API.
     app = FastAPI(title=title, docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(GZipMiddleware, minimum_size=GZIP_MIN_BYTES)
-    app.add_middleware(HardeningMiddleware, allowed_hosts=allowed_hosts)
+    app.add_middleware(
+        HardeningMiddleware, allowed_hosts=allowed_hosts, rate_limits=rate_limits,
+    )
     app.mount(STATIC_URL, StaticFiles(directory=STATIC_ROOT), name="static")
+    start_page = render_page(page)
     not_found_page = render_page("404.html")
 
     @app.exception_handler(HTTPException)
@@ -214,6 +363,10 @@ def create_hardened_app(
                 and not request.url.path.startswith("/api/")):
             return HTMLResponse(not_found_page, status_code=404)
         return await http_exception_handler(request, exc)
+
+    @app.api_route("/", methods=["GET", "HEAD"], response_class=HTMLResponse)
+    def index() -> str:
+        return start_page
 
     @app.get("/api/health")
     def health() -> dict:

@@ -76,6 +76,12 @@ What protects the public URL:
 - Both web apps send a strict Content-Security-Policy and the other
   standard security headers, refuse requests made by other sites, and cap
   request size. HTTPS is Cloud Run's; the app adds HSTS when it sees it.
+- Each visitor gets 10 runs and 600 requests a minute, then a 429
+  (`DEMO_RATE_LIMITS` in `webapp/server.py`).
+- Logs are JSON lines with a severity, and every request is logged with its
+  id, client address, route, status, and latency; never headers or query
+  strings. To be told about failures, add a log-based alert in Cloud
+  Logging on `resource.labels.service_name="dashcam-demo" severity>=ERROR`.
 - Dependencies install from `uv.lock` with hash checks. Before a release,
   check them for known vulnerabilities (needs `uv`):
 
@@ -93,7 +99,26 @@ Limits to know about:
   results, and one visitor can keep the demo busy. `--max-instances 1`
   caps what that can cost.
 - The container filesystem is ephemeral: results vanish on scale-to-zero.
-  Fine for demos; not a data store.
+  Fine for demos; not a data store, and nothing in it needs a backup.
+- The rate limits trust the last `X-Forwarded-For` address, which is right
+  when visitors reach Cloud Run directly. Behind a load balancer or CDN that
+  address is the balancer's, so everyone would share one allowance: set the
+  limits there instead, and deploy with
+  `--ingress internal-and-cloud-load-balancing` so the `run.app` address
+  cannot be used to go around it.
+
+If a release misbehaves, send traffic back to the previous revision:
+
+```bash
+gcloud run revisions list --service dashcam-demo --region us-central1
+gcloud run services update-traffic dashcam-demo --region us-central1 \
+    --to-revisions PREVIOUS_REVISION=100
+```
+
+If you suspect a compromise, keep the evidence before changing anything:
+export the service's logs and note the running image digest. Then rebuild
+the image from a commit you trust, deploy it, replace the service account,
+and add a test for whatever let the attacker in.
 
 Tear down / pause:
 

@@ -1,6 +1,9 @@
 """Deployment-safety tests for the web apps. Offline; nothing is launched."""
 
+import json
+import logging
 import re
+import sys
 import tarfile
 from pathlib import Path
 from unittest.mock import patch
@@ -78,6 +81,18 @@ class TestResponses:
     @pytest.mark.parametrize("path", ["/docs", "/redoc", "/openapi.json"])
     def test_api_description_is_not_published(self, client, path):
         assert client.get(path).status_code == 404
+
+    @pytest.mark.parametrize("path", [
+        "/.env", "/.git/config", "/config.yaml", "/backup.sql",
+        "/static/", "/static/.env", "/static/%2e%2e/server.py",
+        "/static/..%2f..%2fconfig.py",
+    ])
+    def test_only_the_assets_are_served(self, client, path):
+        assert client.get(path).status_code == 404
+
+    def test_uptime_checks_can_use_head(self, client):
+        response = client.head("/")
+        assert response.status_code == 200 and not response.content
 
     def test_missing_page_is_html_and_missing_api_is_json(self, client):
         accept = {"accept": "text/html"}
@@ -177,6 +192,84 @@ class TestDemoOnly:
             server._run_job(settings, job, demo_only)
         error = job.snapshot()["error"]
         assert ("/srv/secret/path" in error) is not demo_only
+
+
+class TestRateLimits:
+    def test_window_refills(self):
+        now = [30.0]
+        limiter = hardening.RateLimiter(2, clock=lambda: now[0])
+        assert [limiter.retry_after("a") for _ in range(3)] == [0, 0, 31]
+        assert limiter.retry_after("b") == 0
+        now[0] = 60.0
+        assert limiter.retry_after("a") == 0
+
+    def test_runs_are_limited_per_visitor(self, demo):
+        def run(address):
+            return demo.post(
+                "/api/extract", json={"videos": "/etc"},
+                headers={"x-forwarded-for": address},
+            )
+
+        limit = server.DEMO_RATE_LIMITS["/api/extract"]
+        # Entries before the last are the visitor's own invention.
+        for i in range(limit):
+            assert run(f"10.0.0.{i}, 203.0.113.7").status_code == 403
+        blocked = run("10.9.9.9, 203.0.113.7")
+        assert blocked.status_code == 429
+        assert 0 < int(blocked.headers["retry-after"]) <= 61
+        assert blocked.headers["x-frame-options"] == "DENY"
+        assert run("203.0.113.8").status_code == 403
+        assert demo.get("/api/status").status_code == 200
+
+    def test_private_panel_is_not_limited(self, panel):
+        for _ in range(server.DEMO_RATE_LIMITS["/api/extract"] + 5):
+            assert panel.post("/api/extract", json={"x": 1}).status_code == 422
+
+    @pytest.mark.parametrize("forwarded, expected", [
+        ("203.0.113.7", "203.0.113.7"),
+        ("1.1.1.1, 203.0.113.7", "203.0.113.7"),
+        ("2001:db8:1:2:aaaa::1", "2001:db8:1:2::/64"),
+        ("2001:db8:1:2:bbbb::9", "2001:db8:1:2::/64"),
+        ("x" * 4000, "unknown"), ("", "192.0.2.1"),
+    ])
+    def test_client_address(self, forwarded, expected):
+        headers = hardening.Headers({"x-forwarded-for": forwarded})
+        scope = {"client": ("192.0.2.1", 5)}
+        assert hardening._client_address(scope, headers) == expected
+
+
+class TestLogs:
+    def test_public_requests_are_logged_without_secrets(self, demo, caplog):
+        trace = "a" * 32
+        with caplog.at_level(logging.INFO, "frame_extract.access"):
+            demo.get("/api/timeline?video=private-name", headers={
+                "x-forwarded-for": "203.0.113.7", "authorization": "Bearer s3cret",
+                "x-cloud-trace-context": f"{trace}/1;o=1",
+            })
+        line = hardening.JsonLogFormatter().format(caplog.records[-1])
+        entry = json.loads(line)
+        assert entry["request_id"] == trace
+        assert entry["client"] == "203.0.113.7"
+        assert entry["route"] == "/api/timeline"
+        assert entry["status"] in (200, 404) and entry["latency_ms"] >= 0
+        assert "s3cret" not in line and "private-name" not in line
+
+    def test_private_requests_are_not(self, panel, caplog):
+        with caplog.at_level(logging.INFO, "frame_extract.access"):
+            panel.get("/")
+        assert not [r for r in caplog.records if r.name == "frame_extract.access"]
+
+    def test_errors_stay_on_one_line_with_severity(self):
+        try:
+            raise ValueError("line one\nline two")
+        except ValueError:
+            record = logging.LogRecord(
+                "x", logging.ERROR, __file__, 1, "failed", None, sys.exc_info(),
+            )
+        line = hardening.JsonLogFormatter().format(record)
+        assert "\n" not in line
+        entry = json.loads(line)
+        assert entry["severity"] == "ERROR" and "line two" in entry["message"]
 
 
 class TestLauncher:
