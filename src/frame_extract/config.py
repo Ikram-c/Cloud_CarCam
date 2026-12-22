@@ -179,9 +179,12 @@ class IlluminationConfig:
     vehicle_min_track_frames: int
     fusion_gain: float
     exposure_tolerance_stops: float
+    max_gain_step_stops: float
     confidence_base: float
     confidence_per_probe: float
     normalize_output: bool
+    normalize_clip_percent: float
+    normalize_min_span: float
 
     def __post_init__(self):
         if self.forecast_provider not in ("open_meteo", "none"):
@@ -196,6 +199,16 @@ class IlluminationConfig:
             raise ValueError("fusion_gain must be in (0, 1]")
         if self.exposure_tolerance_stops <= 0.0:
             raise ValueError("exposure_tolerance_stops must be positive")
+        # A step as large as the tolerance would let one bad frame move
+        # the band far enough to reject the good frame after it.
+        if not 0.0 < self.max_gain_step_stops < self.exposure_tolerance_stops:
+            raise ValueError(
+                "max_gain_step_stops must be in (0, exposure_tolerance_stops)"
+            )
+        if not 0.0 <= self.normalize_clip_percent < 50.0:
+            raise ValueError("normalize_clip_percent must be in [0, 50)")
+        if not 0.0 < self.normalize_min_span <= 255.0:
+            raise ValueError("normalize_min_span must be in (0, 255]")
         if not 0.0 <= self.confidence_base <= 1.0:
             raise ValueError("confidence_base must be in [0, 1]")
         if self.confidence_per_probe < 0.0:

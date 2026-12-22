@@ -13,5 +13,7 @@ requests>=2.31
 # coverage chunking (pipeline imports these at module load)
 gpxpy>=1.6
 networkx>=3.0
+# tone normalisation; needed only with illumination.normalize_output: true
+# csbdeep>=0.8
 # real GCS telemetry (optional at runtime; mock client used otherwise)
 google-cloud-storage>=2.14

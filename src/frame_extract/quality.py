@@ -38,6 +38,7 @@ class FrameQualityGate:
         self,
         frame: np.ndarray,
         exposure_band: Optional[Tuple[float, float]] = None,
+        mean_limits: Optional[Tuple[float, float]] = None,
     ) -> QualityResult:
         """Run all gates on a frame; first failure short-circuits.
 
@@ -45,13 +46,21 @@ class FrameQualityGate:
         evaluated frame, including ones rejected for blur or exposure,
         so the baseline never goes stale across rejected stretches.
 
+        Exposure has two checks. The absolute mean-intensity limits
+        always apply: clipping caps how far an overexposed frame can
+        sit above a band, so a band alone misses it. The dynamic band
+        applies on top when one is given.
+
         Args:
             frame (np.ndarray): BGR or grayscale frame (post-crop).
             exposure_band (Optional[Tuple[float, float]]): Dynamic
                 (low, high) bounds on the observed *mean log* intensity
                 (mean of log(grey + 1), matching the illumination
-                estimator's statistic). When None, the static linear
-                intensity thresholds apply.
+                estimator's statistic). When None, only the absolute
+                limits apply.
+            mean_limits (Optional[Tuple[float, float]]): Absolute
+                (min, max) bounds on the linear mean intensity. When
+                None, the configured limits apply.
 
         Returns:
             QualityResult: Acceptance decision and metrics.
@@ -72,16 +81,17 @@ class FrameQualityGate:
             return QualityResult(True, None, blur_score, mean_intensity, diff)
         if blur_score < self.config.blur_threshold:
             return QualityResult(False, "blur", blur_score, mean_intensity, diff)
+        if mean_limits is None:
+            mean_limits = (
+                self.config.min_mean_intensity, self.config.max_mean_intensity,
+            )
+        checks = [(mean_intensity, mean_limits)]
         if exposure_band is not None:
-            low, high = exposure_band
-            if log_mean < low:
+            checks.append((log_mean, exposure_band))
+        for value, (low, high) in checks:
+            if value < low:
                 return QualityResult(False, "underexposed", blur_score, mean_intensity, diff)
-            if log_mean > high:
-                return QualityResult(False, "overexposed", blur_score, mean_intensity, diff)
-        else:
-            if mean_intensity < self.config.min_mean_intensity:
-                return QualityResult(False, "underexposed", blur_score, mean_intensity, diff)
-            if mean_intensity > self.config.max_mean_intensity:
+            if value > high:
                 return QualityResult(False, "overexposed", blur_score, mean_intensity, diff)
         if diff is not None and diff < self.config.duplicate_threshold:
             return QualityResult(False, "duplicate", blur_score, mean_intensity, diff)

@@ -71,7 +71,13 @@ class FrameExtractor:
             if settings.intrinsic.enabled else None
         )
         self.illumination = (
-            IlluminationEstimator(settings.illumination, track_nodes)
+            IlluminationEstimator(
+                settings.illumination, track_nodes,
+                mean_limits=(
+                    settings.quality.min_mean_intensity,
+                    settings.quality.max_mean_intensity,
+                ),
+            )
             if settings.illumination.enabled else None
         )
         self.crop = settings.input.crop
@@ -180,15 +186,17 @@ class FrameExtractor:
                         stats,
                     )
 
-                prior, state, band = None, None, None
+                prior, state, band, limits = None, None, None, None
                 if illum_active:
                     dt = base_dt + timedelta(seconds=timestamp_sec)
                     outcome = self.illumination.update(dt, frame)
                     if outcome is not None:
                         prior, state = outcome
-                        band = self.illumination.exposure_band(prior)
+                        band, limits = state.exposure_band, state.mean_limits
 
-                result = self.gate.evaluate(frame, exposure_band=band)
+                result = self.gate.evaluate(
+                    frame, exposure_band=band, mean_limits=limits,
+                )
                 if not result.accepted:
                     stats[result.reject_reason] += 1
                     if result.reject_reason == "duplicate":

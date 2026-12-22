@@ -32,7 +32,7 @@ Quality-gated, illumination-aware, coverage-chunked frame extraction from vehicl
 - **Config-driven, immutable settings** — every tunable lives in `config.yaml`, loaded into frozen dataclasses with fail-fast validation; module code contains no magic numbers (NASA Power of 10, rule 8) [[3]](#references).
 - **Single telemetry source of truth** — one GPX track (local or GCS) feeds *both* illumination and coverage chunking, so the two subsystems can never disagree about vehicle position.
 - **Log-domain duplicate detection** — global exposure change is additive in log space and vanishes under differentiation, so static scenes are detected robustly under auto-gain (after Weiss, 2001 [[1]](#references)).
-- **Physics-based exposure gating** — a sky model (NOAA solar geometry [[2]](#references) + Open-Meteo cloud forecast [[4]](#references)) predicts expected brightness per frame; exposure rejection adapts to time-of-day and weather rather than using fixed thresholds.
+- **Physics-based exposure gating** — a sky model (NOAA solar geometry [[2]](#references) + Open-Meteo cloud forecast [[4]](#references)) predicts expected brightness per frame; the exposure band adapts to time-of-day, weather, and recent frames, with fixed limits as a backstop.
 - **Coverage-aware chunking** — kept frames are partitioned into per-carrier network-coverage windows via sweep-line rectangle overlap + Liang–Barsky clipping [[5]](#references), producing upload-ready slice ranges.
 - **Offline-first testing** — injectable collaborators (mock GCS client, mocked DNN, forecast stubs) mean the full suite runs with no network.
 
@@ -157,7 +157,7 @@ flowchart TB
 flowchart LR
     IN[Frame] --> B{Laplacian variance<br/>≥ blur_threshold?}
     B -- no --> RB[reject: blur]
-    B -- yes --> E{Exposure OK?<br/>dynamic band or static bounds}
+    B -- yes --> E{Exposure OK?<br/>fixed limits, then predicted band}
     E -- no --> RE[reject: under/overexposed]
     E -- yes --> D{median log-gradient diff<br/>≥ duplicate_threshold?}
     D -- no --> RD[reject: duplicate] --> W[buffer for Weiss]
@@ -165,7 +165,10 @@ flowchart LR
 ```
 
 - **Blur**: variance of the Laplacian on a downscaled grayscale analysis image.
-- **Exposure**: when illumination is active, the check compares the frame's *mean-of-log* intensity against a predicted band (matching the estimator's statistic — not log-of-mean, avoiding the Jensen gap); otherwise static linear thresholds apply.
+- **Exposure**: two checks, both of which must pass.
+  - *Fixed limits*: mean grey must lie within `min_mean_intensity`..`max_mean_intensity` (25..235). After dark the lower limit drops to the bottom of the band around the sky model's night level, so genuine night footage is kept.
+  - *Predicted band* (illumination active): the frame's *mean-of-log* intensity must lie within a band predicted from earlier frames (matching the estimator's statistic — not log-of-mean, avoiding the Jensen gap). See [Exposure band](#exposure-band).
+- Blur runs first and darkening a frame lowers its Laplacian variance, so very dark frames are often counted as `blur` rather than `underexposed`.
 - **Duplicate**: median absolute difference of Sobel log-gradient images — invariant to global gain changes [[1]](#references).
 
 [back to top](#top)
@@ -185,19 +188,48 @@ flowchart TB
     SP --> PR[IlluminationPrior<br/>expected log intensity]
     FC --> PR
     FR[Frame] --> OBS[observed mean-of-log]
+    FR --> HIST[luminance histogram]
     FR --> GP[GroundProbe Δ]
     FR --> VP[VehicleProbe Δ<br/>MobileNet-SSD track]
     PR --> FUSE[Complementary filter<br/>g = 1-k·propagated + k·absolute]
     OBS --> FUSE
     GP --> FUSE
     VP --> FUSE
-    FUSE --> BAND[exposure_band<br/>± tolerance stops · ln 2]
-    FUSE --> NORM[optional gain normalisation]
+    FUSE -- "≤ max_gain_step_stops per frame,<br/>usable frames only" --> BASE[baseline]
+    BASE --> BAND["exposure_band for the next frame<br/>± tolerance stops · ln 2"]
+    HIST --> NORM[optional tone normalisation<br/>of accepted frames]
 ```
 
 - The state `g` (log gain) tracks the offset between observed and physically expected brightness; probe deltas propagate it frame-to-frame (low noise), the full-frame observation pulls it toward absolute (weight `fusion_gain`).
 - Historical footage automatically routes to the Open-Meteo **archive** endpoint (`forecast_max_past_days`) [[4]](#references); forecast failure degrades to geometry-only priors with a one-time warning.
 - Constants are camera-fittable via `scripts/calibrate_sky_model.py`.
+
+<a name="exposure-band"></a>
+### Exposure band
+
+Each frame is judged against `expected + baseline ± exposure_tolerance_stops`, computed **before** that frame updates anything. The baseline then follows `g` by at most `max_gain_step_stops` per sampled frame. The step must be smaller than the tolerance, so one bad frame cannot cause the next good one to be rejected.
+
+| Situation | Result (defaults: ±1.5 stops, 0.75 stops per frame) |
+|---|---|
+| Sudden uniform jump past the tolerance | rejected; the next normal frame is kept |
+| Strong overexposure | rejected by the fixed limit; clipping hides most of the jump from the band |
+| Gradual change (dusk, weather) | kept, up to about 0.75 stops per frame |
+| Brief tunnel within the tolerance | kept throughout |
+| Brief tunnel past the tolerance | a frame or so is lost on entry and again on exit, the rest are kept |
+| Tunnel or blackout below the fixed limit | rejected while it lasts; the first normal frame afterwards is kept |
+| Badly exposed first frame | rejected if outside the fixed limits; the first usable frame sets the baseline |
+
+- Frames outside the fixed limits never move the baseline, however many there are.
+- A single frame cannot show whether the camera or the light changed. A shift that persists inside the fixed limits is therefore accepted after a frame or two, and a first frame that is off but inside the limits is kept.
+- The step is per *sampled* frame: when sampling many frames per second, lower `max_gain_step_stops` to match.
+
+### Tone normalisation
+
+`normalization.py` — optional (`normalize_output: true`, needs the `normalize` extra). It changes only the saved image and runs after the gates, which always judge the raw frame.
+
+- Uses csbdeep's percentile normalisation [[8]](#references), with the percentiles chosen from each frame's luminance histogram. The median places the bulk of the scene, and `normalize_clip_percent` is spent mostly on the opposite tail: headlights in a dark frame, deep shadows in a bright or hazy one.
+- `normalize_min_span` caps the stretch, so a dim or foggy frame is not amplified into noise.
+- The curve is applied as a gain on luminance, preserving colour ratios. A completely flat frame has no histogram to use and is divided by the estimated gain instead.
 
 [back to top](#top)
 
@@ -296,7 +328,7 @@ All sections in `config.yaml`, validated at load:
 | `quality` | blur / exposure / duplicate thresholds, analysis size |
 | `intrinsic` | Weiss segment bounds, log epsilon |
 | `telemetry` | GPX path or GCS bucket/blob, mock flag |
-| `illumination` | sky-model constants, probes, fusion gain, forecast endpoints |
+| `illumination` | sky-model constants, probes, fusion gain, exposure band, tone normalisation, forecast endpoints |
 | `coverage` | carrier selection, per-network zone bboxes, manifest name |
 | `output` | image format, manifests, video-zarr bridge export |
 | `runtime` | paths, bounds, workers, failure budget |
@@ -317,10 +349,10 @@ CLI carries only overrides: `--videos`, `--output`, `--gpx`, `--config`.
 ```bash
 git clone <repo-url> && cd frame-extract
 python -m venv .venv && source .venv/bin/activate
-pip install -e ".[metadata,ui,coverage,dev]"
+pip install -e ".[metadata,ui,coverage,normalize,dev]"
 ```
 
-- Extras: `metadata` (container timestamps/GPS), `ui` (web panel), `coverage` (GPX + chunking — effectively required, the pipeline imports it at module load), `gcs` (real Google Cloud Storage client), `dev` (pytest + httpx).
+- Extras: `metadata` (container timestamps/GPS), `ui` (web panel), `coverage` (GPX + chunking — effectively required, the pipeline imports it at module load), `normalize` (csbdeep, for `illumination.normalize_output`; brings scipy and matplotlib, not TensorFlow), `gcs` (real Google Cloud Storage client), `dev` (pytest + httpx).
 - Verify the install: `pytest -x` (generates `test_data/` fixtures on first run, fully offline).
 
 [back to top](#top)
@@ -395,11 +427,13 @@ python scripts/calibrate_sky_model.py --manifest calib_out/frame_manifest.csv --
 | Symptom | Likely cause / fix |
 |---|---|
 | `Missing config section for TelemetryConfig` | `config.yaml` predates the telemetry refactor — add the `telemetry:` section |
+| `missing 3 required positional arguments: 'max_gain_step_stops', …` | `config.yaml` predates the exposure-band change — copy `max_gain_step_stops`, `normalize_clip_percent`, and `normalize_min_span` from the shipped file |
 | "no parseable timestamp; illumination disabled" | filename doesn't match the pattern and container has no date — rename or set `metadata_source: filename` off |
 | `coverage_chunks.yaml` never appears | `coverage.enabled: false`, or telemetry failed to resolve (check the startup warning) |
 | Everything rejected as `blur` | `blur_threshold` too high for your lens/resolution — inspect `blur_score` values in the manifest and lower it |
 | Frames land one zone early/late | GPX vs camera clock drift — see [Known limitations](#known-limitations) |
 | `ImportError: gpxpy`/`networkx` | install with `.[coverage]` |
+| `normalize_output needs csbdeep` | install with `.[normalize]` |
 
 [back to top](#top)
 
@@ -412,7 +446,7 @@ python scripts/calibrate_sky_model.py --manifest calib_out/frame_manifest.csv --
 pytest -x
 ```
 
-- Seven modules, fully offline: config/gates/extractor/pipeline, illumination + solar geometry, Weiss recovery, container metadata (MediaInfo mocked), probes (DNN mocked), coverage (geometry, graph, provider with mock GCS), webapp (pipeline patched).
+- Eight modules, fully offline: config/gates/extractor/pipeline, illumination + solar geometry, exposure gating over frame sequences, tone normalisation, Weiss recovery, probes (DNN mocked), coverage (geometry, graph, provider with mock GCS), webapp (pipeline patched).
 - Session-scoped fixture auto-generates `test_data/` on first run.
 
 [back to top](#top)
@@ -458,6 +492,7 @@ pytest -x
 5. Liang, Y. & Barsky, B. (1984). *A New Concept and Method for Line Clipping.* ACM TOG 3(1). — exact zone-boundary crossing points.
 6. Bentley, J. L. (1977). *Algorithms for Klee's rectangle problems.* — sweep-line + segment tree overlap detection pattern.
 7. Ofcom. *Mobile coverage data.* https://www.ofcom.org.uk/ — source for real UK carrier coverage maps.
+8. Weigert, M. et al. (2018). *Content-aware image restoration: pushing the limits of fluorescence microscopy.* Nature Methods 15. — csbdeep, source of the percentile normalisation.
 
 [back to top](#top)
 

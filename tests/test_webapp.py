@@ -1,5 +1,6 @@
 """Web control panel API tests. Pipeline mocked; fully offline."""
 
+import math
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -106,6 +107,13 @@ class TestApplyRequest:
         assert not out.illumination.enabled
         assert not out.intrinsic.enabled
         assert not out.coverage.enabled
+
+    def test_exposure_toggle_neutralises_dynamic_band(self):
+        """With illumination left on, the predicted band must not fire."""
+        settings = Settings.load(CONFIG)
+        out = _apply_request(settings, ExtractRequest(gates={"exposure": False}))
+        assert out.illumination.enabled
+        assert out.illumination.exposure_tolerance_stops == math.inf
 
     def test_toggle_cannot_enable_disabled_subsystem(self):
         settings = Settings.load(CONFIG)

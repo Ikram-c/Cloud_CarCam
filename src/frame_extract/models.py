@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Iterator, Optional, Tuple
 
 from .exceptions import SamplingExceedsDurationError
 
@@ -171,13 +171,21 @@ class IlluminationPrior:
 
 @dataclass(frozen=True, slots=True)
 class IlluminationState:
-    """Fused per-frame illumination estimate."""
+    """Fused per-frame illumination estimate.
+
+    ``exposure_band`` (mean log grey) and ``mean_limits`` (linear mean
+    grey) are the bounds to judge this frame by. The band is predicted
+    from earlier frames only, and is None until one of them has set the
+    baseline.
+    """
 
     log_gain: float
     observed_log_mean: float
     expected_log_intensity: float
     confidence: float
     source: str
+    exposure_band: Optional[Tuple[float, float]] = None
+    mean_limits: Optional[Tuple[float, float]] = None
 
 
 @dataclass(frozen=True, slots=True)

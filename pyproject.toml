@@ -22,6 +22,7 @@ dependencies = [
 metadata = ["pymediainfo>=6.0"]
 ui = ["fastapi>=0.110", "uvicorn>=0.29"]
 coverage = ["gpxpy>=1.6", "networkx>=3.0"]
+normalize = ["csbdeep>=0.8"]
 gcs = ["google-cloud-storage>=2.14"]
 cloud = ["google-cloud-aiplatform>=1.43", "google-cloud-storage>=2.14"]
 dev = ["pytest>=8.0", "httpx>=0.27"]

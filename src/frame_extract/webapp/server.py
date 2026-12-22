@@ -14,6 +14,7 @@ time; concurrent launches receive 409.
 
 import csv
 import logging
+import math
 import threading
 from dataclasses import replace
 from pathlib import Path
@@ -39,6 +40,7 @@ NEUTRAL_BLUR_THRESHOLD = 0.0
 NEUTRAL_MIN_INTENSITY = -1.0
 NEUTRAL_MAX_INTENSITY = 256.0
 NEUTRAL_DUPLICATE_THRESHOLD = 0.0
+NEUTRAL_TOLERANCE_STOPS = math.inf
 
 FALLBACK_FRAME_BYTES = 400_000
 TIMELINE_STEP_SECONDS = 0.25
@@ -102,7 +104,7 @@ def _apply_request(settings: Settings, req: ExtractRequest) -> Settings:
     def enabled(key: str) -> bool:
         return req.gates.get(key, True)
 
-    quality = out.quality
+    quality, illumination = out.quality, out.illumination
     if not enabled("blur"):
         quality = replace(quality, blur_threshold=NEUTRAL_BLUR_THRESHOLD)
     if not enabled("exposure"):
@@ -111,14 +113,17 @@ def _apply_request(settings: Settings, req: ExtractRequest) -> Settings:
             min_mean_intensity=NEUTRAL_MIN_INTENSITY,
             max_mean_intensity=NEUTRAL_MAX_INTENSITY,
         )
+        illumination = replace(
+            illumination, exposure_tolerance_stops=NEUTRAL_TOLERANCE_STOPS,
+        )
     if not enabled("duplicate"):
         quality = replace(quality, duplicate_threshold=NEUTRAL_DUPLICATE_THRESHOLD)
     return replace(
         out,
         quality=quality,
         illumination=replace(
-            out.illumination,
-            enabled=out.illumination.enabled and enabled("illumination"),
+            illumination,
+            enabled=illumination.enabled and enabled("illumination"),
         ),
         intrinsic=replace(
             out.intrinsic,
