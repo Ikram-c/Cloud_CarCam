@@ -83,6 +83,10 @@ class ExtractionPipeline:
         thumbs = output_root / THUMB_DIR_NAME
         if thumbs.exists():
             shutil.rmtree(thumbs)
+        # Unlike the other manifests this one is not always rewritten, and
+        # a previous run's windows must not pass for this run's.
+        chunk_manifest = output_root / self.settings.coverage.chunk_manifest_name
+        chunk_manifest.unlink(missing_ok=True)
 
         nodes = None
         needs_track = (

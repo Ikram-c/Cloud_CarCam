@@ -372,7 +372,7 @@ frame-extract --videos test_data/videos --output extracted_frames \
 ```
 
 - Inspect results under `extracted_frames/`: kept frames per video, `frame_manifest.csv`, `video_summaries.csv`, per-video `kept_slices.yaml`. See [Outputs](#outputs).
-- To exercise coverage chunking on the demo, set `coverage.enabled: true` in `config.yaml` first — the fixture track deliberately crosses the demo `vodafone` zones, so `coverage_chunks.yaml` appears alongside the manifests.
+- Coverage chunking is on by default (`coverage.enabled` in `config.yaml`). The fixture track deliberately crosses the demo `vodafone` zones, so `coverage_chunks.yaml` appears alongside the manifests.
 
 ### Running on your own footage
 
@@ -430,7 +430,7 @@ python scripts/calibrate_sky_model.py --manifest calib_out/frame_manifest.csv --
 | `Missing config section for TelemetryConfig` | `config.yaml` predates the telemetry refactor — add the `telemetry:` section |
 | `missing 3 required positional arguments: 'max_gain_step_stops', …` | `config.yaml` predates the exposure-band change — copy `max_gain_step_stops`, `normalize_clip_percent`, and `normalize_min_span` from the shipped file |
 | "no parseable timestamp; illumination disabled" | filename doesn't match the pattern and container has no date — rename or set `metadata_source: filename` off |
-| `coverage_chunks.yaml` never appears | `coverage.enabled: false`, or telemetry failed to resolve (check the startup warning) |
+| `coverage_chunks.yaml` never appears | no telemetry configured, or it failed to resolve (check the startup warning), or `coverage.enabled: false` |
 | Everything rejected as `blur` | `blur_threshold` too high for your lens/resolution — inspect `blur_score` values in the manifest and lower it |
 | Frames land one zone early/late | GPX vs camera clock drift — see [Known limitations](#known-limitations) |
 | `ImportError: gpxpy`/`networkx` | install with `.[coverage]` |

@@ -63,7 +63,7 @@ illumination:
   normalize_min_span: 48.0      # grey levels; caps contrast stretch at 255/48 = 5.3x
 
 coverage:
-  enabled: false
+  enabled: true
   chunk_manifest_name: coverage_chunks.yaml
   network: vodafone
   networks:                     # carrier: {zone: [lon0, lat0, lon1, lat1]}

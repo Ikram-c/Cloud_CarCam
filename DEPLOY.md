@@ -45,9 +45,8 @@ gcloud run deploy dashcam-demo \
 ```
 
 The command prints the service URL (`https://dashcam-demo-….run.app`) —
-open it, click **Run Demo**, and the pipeline runs live. Coverage chunking
-follows `coverage.enabled` in `config.yaml`; while that is `false`, the
-results and the review overlay show no upload windows.
+open it, click **Run Demo**, and the full pipeline (gates, illumination,
+coverage chunking, footage review overlay) runs live.
 
 Why those flags:
 

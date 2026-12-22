@@ -17,6 +17,7 @@ from frame_extract.cloud import MockStorageClient
 from frame_extract.coverage import CoverageChunker, CoverageInterval
 from frame_extract.geometry import build_bounding_box, liang_barsky
 from frame_extract.models import ExtractedFrame
+from frame_extract.pipeline import ExtractionPipeline
 from frame_extract.route_graph import (
     NO_COVERAGE, create_route_dag, subdivide_route_fast,
 )
@@ -206,3 +207,23 @@ class TestTelemetryProvider:
         nodes = provider.nodes(tmp_path)
         assert len(nodes) == 2
         assert nodes[0]["coords"] == (2.0, 1.0)   # (lon, lat)
+
+
+class TestStaleManifest:
+    @pytest.mark.parametrize("enabled", [True, False])
+    def test_run_without_chunking_leaves_no_old_windows(
+        self, settings, tmp_path, enabled,
+    ):
+        """Coverage off, or on without telemetry: neither writes windows."""
+        videos = tmp_path / "videos"
+        videos.mkdir()
+        cfg = replace(
+            settings,
+            coverage=replace(settings.coverage, enabled=enabled),
+            telemetry=replace(settings.telemetry, gcs_bucket=None, gcs_blob=None),
+            runtime=replace(settings.runtime, video_directory=str(videos)),
+        )
+        stale = tmp_path / cfg.coverage.chunk_manifest_name
+        stale.write_text("network: old\nzones: {}\n", encoding="utf-8")
+        ExtractionPipeline(cfg).run()
+        assert not stale.exists()
